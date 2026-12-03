@@ -5884,7 +5884,19 @@ window.PentaClients = (function() {
       cancellation_reason: r.cancellation_reason || null,
       cancellation_notes: r.cancellation_notes || null,
       cancelled_at: r.cancelled_at || null,
-      cancelled_by: r.cancelled_by || null
+      cancelled_by: r.cancelled_by || null,
+      // Scheduling Intelligence Engine Phase 1 (migrations 129/130).
+      // pref_team_id was a real DB column (preferred_team_id) with zero
+      // JS wiring before this -- never read or written anywhere.
+      pref_team_id: r.preferred_team_id || null,
+      pref_time_is_hard: !!r.preferred_time_is_hard,
+      pref_day_is_hard: !!r.preferred_day_is_hard,
+      pref_team_is_hard: !!r.preferred_team_is_hard,
+      // Whether this client is in Tom's authoritative xlsx roster --
+      // independent of `status` (operational active/paused/inactive).
+      // Set only by the one-off xlsx-audit script, never by this app's
+      // own write path.
+      roster_verified: !!r.roster_verified
     };
   }
 
@@ -5958,6 +5970,11 @@ window.PentaClients = (function() {
     if (H.call(src, 'cancellation_reason')) out.cancellation_reason = src.cancellation_reason == null ? null : src.cancellation_reason;
     if (H.call(src, 'cancellation_notes'))  out.cancellation_notes  = src.cancellation_notes == null ? null : src.cancellation_notes;
     if (H.call(src, 'cancelled_at'))        out.cancelled_at        = src.cancelled_at == null ? null : src.cancelled_at;
+    // Scheduling Intelligence Engine Phase 1 (migrations 129/130).
+    if (H.call(src, 'pref_team_id'))      out.preferred_team_id      = src.pref_team_id == null || src.pref_team_id === '' ? null : src.pref_team_id;
+    if (H.call(src, 'pref_time_is_hard')) out.preferred_time_is_hard = !!src.pref_time_is_hard;
+    if (H.call(src, 'pref_day_is_hard'))  out.preferred_day_is_hard  = !!src.pref_day_is_hard;
+    if (H.call(src, 'pref_team_is_hard')) out.preferred_team_is_hard = !!src.pref_team_is_hard;
     if (H.call(src, 'cancelled_by'))        out.cancelled_by        = src.cancelled_by == null ? null : src.cancelled_by;
     return out;
   }
@@ -7097,7 +7114,9 @@ window.PentaGeocodeHistory = (function() {
     // PR #149 — employee termination/rehire (migration 104).
     termination_reason: 1, termination_notes: 1, terminated_by: 1, eligible_for_rehire: 1,
     // Admin/Office designation (migration 113).
-    work_type: 1
+    work_type: 1,
+    // Scheduling Intelligence Engine Phase 1 (migration 133).
+    is_trainee: 1
   };
 
   function _toRow(emp, opts) {
@@ -7181,6 +7200,9 @@ window.PentaGeocodeHistory = (function() {
     if (emp.work_type !== undefined) {
       row.work_type = (emp.work_type === 'admin') ? 'admin' : 'field';
     }
+    // Scheduling Intelligence Engine Phase 1 -- crew-size hard rule
+    // needs to distinguish a trainee-augmented crew from a normal one.
+    if (emp.is_trainee != null) row.is_trainee = !!emp.is_trainee;
 
     // status: pass through if valid, else default to 'invited'
     if (emp.status != null) {
@@ -7291,6 +7313,7 @@ window.PentaGeocodeHistory = (function() {
     // every pre-migration row (the column's own DB DEFAULT), same
     // fallback the app applies everywhere else this field is read.
     emp.work_type = (row.work_type === 'admin') ? 'admin' : 'field';
+    emp.is_trainee = !!row.is_trainee;
 
     if (row.culture_tag != null) {
       emp.culture_tag = row.culture_tag;
@@ -7718,6 +7741,247 @@ window.PentaGeocodeHistory = (function() {
     _hydrate: _hydrate,
     _toRow: _toRow,
     _fromRow: _fromRow
+  };
+})();
+
+// =====================================================================
+// PentaEmployeeCompat — Scheduling Intelligence Engine Phase 1
+// (migration 127). One canonical row per unordered employee pair;
+// mutual visibility lives in the READ (pairsFor), never in storage --
+// see migration 127's own comment for why. Mirrors PentaForms' facade
+// pattern: in-memory cache, listSync()/onChange()/ready() for
+// consumers. No realtime -- low-churn settings-style table, same
+// choice migration 121 made for business_profit_targets.
+// =====================================================================
+window.PentaEmployeeCompat = (function() {
+  function SB() { return window.supabaseClient || (window.PentaAuth && window.PentaAuth.client) || null; }
+
+  var _cache = [];
+  var _cacheReady = false;
+  var _hydrating = null;
+  var _listeners = [];
+
+  function _notify() {
+    for (var i = 0; i < _listeners.length; i++) {
+      try { _listeners[i](); } catch (e) { console.warn('[PentaEmployeeCompat] listener threw', e); }
+    }
+  }
+
+  function _businessId() {
+    if (_cache && _cache.length && _cache[0].business_id) return _cache[0].business_id;
+    if (window.PentaEmployees && window.PentaEmployees.listSync) {
+      var emps = window.PentaEmployees.listSync();
+      if (emps && emps.length && emps[0].business_id) return emps[0].business_id;
+    }
+    return null;
+  }
+
+  async function _hydrate() {
+    if (_hydrating) return _hydrating;
+    var sb = SB();
+    if (!sb) return false;
+    _hydrating = (async function() {
+      var bid = _businessId();
+      if (!bid) { _hydrating = null; return false; }
+      var res = await sb.from('employee_compatibility').select('*').eq('business_id', bid);
+      if (res.error) {
+        console.error('[PentaEmployeeCompat] hydrate error', res.error);
+        _hydrating = null;
+        return false;
+      }
+      _cache = res.data || [];
+      _cacheReady = true;
+      _notify();
+      _hydrating = null;
+      return true;
+    })();
+    return _hydrating;
+  }
+
+  function listSync() { return Array.isArray(_cache) ? _cache.slice() : []; }
+  function isReady()  { return _cacheReady; }
+  async function ready() { if (!_cacheReady) await _hydrate(); }
+
+  function onChange(fn) {
+    _listeners.push(fn);
+    return function unsub() {
+      var i = _listeners.indexOf(fn);
+      if (i >= 0) _listeners.splice(i, 1);
+    };
+  }
+
+  // { hard: [employeeId...], soft: [employeeId...] } for the given
+  // employee -- reads whichever side of each canonical row matches.
+  // This is where mutual visibility actually lives, not how the row
+  // was written.
+  function pairsFor(employeeId) {
+    var hard = [], soft = [];
+    for (var i = 0; i < _cache.length; i++) {
+      var row = _cache[i];
+      var other = null;
+      if (row.employee_id_low === employeeId) other = row.employee_id_high;
+      else if (row.employee_id_high === employeeId) other = row.employee_id_low;
+      if (other == null) continue;
+      (row.hard ? hard : soft).push(other);
+    }
+    return { hard: hard, soft: soft };
+  }
+
+  // employeeIdA/employeeIdB may be passed in EITHER order -- migration
+  // 127's trigger normalizes to (low, high) before the ON CONFLICT
+  // target is evaluated.
+  async function add(employeeIdA, employeeIdB, hard, note) {
+    var sb = SB();
+    if (!sb) throw new Error('PentaEmployeeCompat.add: no Supabase client');
+    var bid = _businessId();
+    if (!bid) throw new Error('PentaEmployeeCompat.add: business_id could not be derived');
+    if (!employeeIdA || !employeeIdB || employeeIdA === employeeIdB) {
+      throw new Error('PentaEmployeeCompat.add: two distinct employee ids required');
+    }
+    var res = await sb.from('employee_compatibility')
+      .upsert({
+        business_id: bid,
+        employee_id_low: employeeIdA,
+        employee_id_high: employeeIdB,
+        hard: !!hard,
+        note: note || null
+      }, { onConflict: 'employee_id_low,employee_id_high' })
+      .select()
+      .maybeSingle();
+    if (res.error) throw res.error;
+    if (res.data) {
+      var idx = _cache.findIndex(function(r) { return r.id === res.data.id; });
+      if (idx >= 0) _cache[idx] = res.data; else _cache.push(res.data);
+      _notify();
+    }
+    return res.data;
+  }
+
+  async function remove(employeeIdA, employeeIdB) {
+    var sb = SB();
+    if (!sb) throw new Error('PentaEmployeeCompat.remove: no Supabase client');
+    var res = await sb.from('employee_compatibility')
+      .delete()
+      .or('and(employee_id_low.eq.' + employeeIdA + ',employee_id_high.eq.' + employeeIdB + '),and(employee_id_low.eq.' + employeeIdB + ',employee_id_high.eq.' + employeeIdA + ')');
+    if (res.error) throw res.error;
+    _cache = _cache.filter(function(r) {
+      var matches = (r.employee_id_low === employeeIdA && r.employee_id_high === employeeIdB) ||
+                    (r.employee_id_low === employeeIdB && r.employee_id_high === employeeIdA);
+      return !matches;
+    });
+    _notify();
+  }
+
+  return {
+    listSync: listSync, isReady: isReady, ready: ready, onChange: onChange,
+    pairsFor: pairsFor, add: add, remove: remove, _hydrate: _hydrate
+  };
+})();
+
+// =====================================================================
+// PentaClientAvoid — Scheduling Intelligence Engine Phase 1 (migration
+// 128). Client -> employee hard-avoid list, one-directional. No
+// mirrored storage on the employee side -- reverseFor() is a read-only
+// lookup over the same rows, not a duplicate.
+// =====================================================================
+window.PentaClientAvoid = (function() {
+  function SB() { return window.supabaseClient || (window.PentaAuth && window.PentaAuth.client) || null; }
+
+  var _cache = [];
+  var _cacheReady = false;
+  var _hydrating = null;
+  var _listeners = [];
+
+  function _notify() {
+    for (var i = 0; i < _listeners.length; i++) {
+      try { _listeners[i](); } catch (e) { console.warn('[PentaClientAvoid] listener threw', e); }
+    }
+  }
+
+  function _businessId() {
+    if (_cache && _cache.length && _cache[0].business_id) return _cache[0].business_id;
+    if (window.PentaEmployees && window.PentaEmployees.listSync) {
+      var emps = window.PentaEmployees.listSync();
+      if (emps && emps.length && emps[0].business_id) return emps[0].business_id;
+    }
+    return null;
+  }
+
+  async function _hydrate() {
+    if (_hydrating) return _hydrating;
+    var sb = SB();
+    if (!sb) return false;
+    _hydrating = (async function() {
+      var bid = _businessId();
+      if (!bid) { _hydrating = null; return false; }
+      var res = await sb.from('client_avoid_employees').select('*').eq('business_id', bid);
+      if (res.error) {
+        console.error('[PentaClientAvoid] hydrate error', res.error);
+        _hydrating = null;
+        return false;
+      }
+      _cache = res.data || [];
+      _cacheReady = true;
+      _notify();
+      _hydrating = null;
+      return true;
+    })();
+    return _hydrating;
+  }
+
+  function listSync() { return Array.isArray(_cache) ? _cache.slice() : []; }
+  function isReady()  { return _cacheReady; }
+  async function ready() { if (!_cacheReady) await _hydrate(); }
+
+  function onChange(fn) {
+    _listeners.push(fn);
+    return function unsub() {
+      var i = _listeners.indexOf(fn);
+      if (i >= 0) _listeners.splice(i, 1);
+    };
+  }
+
+  // Which employee ids this client must never be assigned.
+  function listFor(clientId) {
+    return _cache.filter(function(r) { return r.client_id === clientId; }).map(function(r) { return r.employee_id; });
+  }
+
+  // Which client ids avoid this employee -- read-only reverse lookup,
+  // no stored duplicate.
+  function reverseFor(employeeId) {
+    return _cache.filter(function(r) { return r.employee_id === employeeId; }).map(function(r) { return r.client_id; });
+  }
+
+  async function add(clientId, employeeId, note) {
+    var sb = SB();
+    if (!sb) throw new Error('PentaClientAvoid.add: no Supabase client');
+    var bid = _businessId();
+    if (!bid) throw new Error('PentaClientAvoid.add: business_id could not be derived');
+    var res = await sb.from('client_avoid_employees')
+      .upsert({ business_id: bid, client_id: clientId, employee_id: employeeId, note: note || null }, { onConflict: 'client_id,employee_id' })
+      .select()
+      .maybeSingle();
+    if (res.error) throw res.error;
+    if (res.data) {
+      var idx = _cache.findIndex(function(r) { return r.id === res.data.id; });
+      if (idx >= 0) _cache[idx] = res.data; else _cache.push(res.data);
+      _notify();
+    }
+    return res.data;
+  }
+
+  async function remove(clientId, employeeId) {
+    var sb = SB();
+    if (!sb) throw new Error('PentaClientAvoid.remove: no Supabase client');
+    var res = await sb.from('client_avoid_employees').delete().eq('client_id', clientId).eq('employee_id', employeeId);
+    if (res.error) throw res.error;
+    _cache = _cache.filter(function(r) { return !(r.client_id === clientId && r.employee_id === employeeId); });
+    _notify();
+  }
+
+  return {
+    listSync: listSync, isReady: isReady, ready: ready, onChange: onChange,
+    listFor: listFor, reverseFor: reverseFor, add: add, remove: remove, _hydrate: _hydrate
   };
 })();
 
@@ -32477,7 +32741,10 @@ function getUnifiedRoster(asOfDate) {
           // resolution) tell a real termination date apart from a
           // genuinely-unknown name without a second facade read.
           status: fe.status || 'active',
-          terminated_at: fe.terminated_at || null
+          terminated_at: fe.terminated_at || null,
+          // Scheduling Intelligence Engine Phase 1 -- same passthrough
+          // pattern as work_type/pay_type/pay_rate above.
+          is_trainee: !!fe.is_trainee
         });
       }
     });
