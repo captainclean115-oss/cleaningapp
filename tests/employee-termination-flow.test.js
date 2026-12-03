@@ -124,8 +124,13 @@ async function main() {
     const result = await sandbox.terminateEmployee('emp-uuid-1', {
       reason: 'termination_performance', date: '2026-08-27', notes: 'Missed 3 shifts', eligibleForRehire: false,
     });
-    check('exactly one PentaEmployees.update call', state.updateCalls.length, 1);
+    // Terminated-history-preserved fix: a second, separate update call
+    // now freezes her team at the moment of termination (before it
+    // gets cleared below) -- same non-fatal, best-effort pattern as
+    // the hire-transfer-fields migration-124 follow-up patch.
+    check('the main status-flip update, plus one follow-up to freeze her team at termination', state.updateCalls.length, 2);
     const patch = state.updateCalls[0].patch;
+    check('the follow-up call freezes her current team before it is cleared', state.updateCalls[1].patch, { team_at_termination: 'B1' });
     check('sets status=terminated', patch.status, 'terminated');
     check('sets terminated_at to the chosen date', patch.terminated_at, '2026-08-27');
     check('sets termination_reason', patch.termination_reason, 'termination_performance');
@@ -147,7 +152,7 @@ async function main() {
   {
     const { sandbox, state } = buildSandbox();
     await sandbox.terminateEmployee('emp-uuid-1', { reason: 'other', date: '2026-08-27', notes: 'Moved out of state' });
-    check('reason=other with notes provided succeeds', state.updateCalls.length, 1);
+    check('reason=other with notes provided succeeds', state.updateCalls.length, 2);
   }
 
   // --- eligibleForRehire defaults to true when omitted ---

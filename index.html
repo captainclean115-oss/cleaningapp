@@ -7084,6 +7084,7 @@ window.PentaGeocodeHistory = (function() {
     // the application collects with nowhere to land on the employee
     // side before this fix.
     preferred_language: 1, has_reliable_transportation: 1, prior_employer: 1, earliest_start_date: 1,
+    team_at_termination: 1,
     // localStorage-only / known safe drops (NOT real columns, intentionally dropped).
     // termReason/termNotes/rehire/termDate are the OLD dead field names from
     // the pre-PR-#149 status-dropdown termination fields (never had real
@@ -7249,6 +7250,11 @@ window.PentaGeocodeHistory = (function() {
     if (emp.has_reliable_transportation != null) row.has_reliable_transportation = !!emp.has_reliable_transportation;
     if (emp.prior_employer != null) row.prior_employer = String(emp.prior_employer || '').trim() || null;
     if (emp.earliest_start_date != null) row.earliest_start_date = _normalizeDate(emp.earliest_start_date);
+    // Terminated-history-preserved fix: frozen team value at the moment
+    // of termination (migration 126). Written once, by terminateEmployee,
+    // as a best-effort follow-up patch -- same non-fatal, migration-
+    // not-applied-yet-safe pattern as the 3 fields just above.
+    if (emp.team_at_termination != null) row.team_at_termination = String(emp.team_at_termination || '').trim() || null;
 
     return row;
   }
@@ -7347,6 +7353,8 @@ window.PentaGeocodeHistory = (function() {
     if (row.has_reliable_transportation != null) emp.has_reliable_transportation = row.has_reliable_transportation;
     if (row.prior_employer != null) emp.prior_employer = row.prior_employer;
     if (row.earliest_start_date != null) emp.earliest_start_date = row.earliest_start_date;
+    // Terminated-history-preserved fix (migration 126).
+    if (row.team_at_termination != null) emp.team_at_termination = row.team_at_termination;
 
     if (row.deleted_at != null) emp.deleted_at = row.deleted_at;
     if (row.created_at != null) emp.created_at = row.created_at;
@@ -26213,7 +26221,7 @@ var CLAIRE_TOOLS = [
 // is one inline <script> after all of the page's HTML). The
 // showTab('claire') call site re-renders the same constant too
 // (harmless, just keeps a long-lived open tab's display consistent).
-var CLAIRE_BUILD_STAMP = '2026-11-26';
+var CLAIRE_BUILD_STAMP = '2026-12-03';
 function _claireRenderBuildStamp() {
   var el = document.getElementById('claire-build-stamp');
   if (el) el.textContent = 'Version ' + CLAIRE_BUILD_STAMP;
@@ -31555,7 +31563,23 @@ async function terminateEmployee(employeeId, opts) {
   // status we just set.
   try {
     var rosterEntry = getUnifiedRoster(_ROSTER_ALL_HISTORY_ASOF).find(function(e){ return e.uuid === employeeId; });
-    if (rosterEntry) await _setEmployeeDefaultTeam(rosterEntry.id, '');
+    if (rosterEntry) {
+      // Terminated-history-preserved fix: freeze whatever her team was
+      // RIGHT NOW, before clearing it, so every past-date lookup
+      // (Hours tab, Export Hours Report, Team Day Report, Close Day,
+      // payroll cost, client history) can keep resolving her team
+      // forever -- the clear just below only ever affected "going
+      // forward" rows anyway (a past date never reads the live field;
+      // see getUnifiedRoster's own comment), but a real stored value is
+      // more reliable long-term than deriving it live every time.
+      // Best-effort: migration 126 may not be applied yet on this
+      // environment, so a failure here is logged, never blocking.
+      if (rosterEntry.defaultTeam) {
+        try { await window.PentaEmployees.update(employeeId, { team_at_termination: rosterEntry.defaultTeam }); }
+        catch (e2) { console.warn('[terminateEmployee] team_at_termination freeze failed (needs migration 126 applied):', e2); }
+      }
+      await _setEmployeeDefaultTeam(rosterEntry.id, '');
+    }
   } catch (e) { console.warn('[terminateEmployee] team clear failed (non-fatal)', e); }
 
   // Purge future daily_assignments (date >= termination date). Past rows
@@ -32344,6 +32368,49 @@ const EMPLOYEE_ROSTER = [];
 // employee correctly should NOT appear, matching the pre-#149 behavior
 // exactly. Pass a date for anything historical (getEmployeeTeam,
 // getTeamEmployees) so dates before termination still resolve correctly.
+// Terminated-history-preserved fix: live equivalent of the frozen
+// team_at_termination snapshot (migration 126), for an employee whose
+// record predates the migration/backfill. Looks at her most recent
+// daily-assignment override (dailyAssignments, in-memory dict) and her
+// most recent manual-hour-override team (PentaHourOverrides' already-
+// hydrated, business-wide cache), both capped to on-or-before her
+// termination date, and returns whichever is more recent. Returns null
+// if neither source has anything -- callers treat that exactly like
+// "no team," same as before this fix (never worse, only ever better).
+function _pentaDeriveTeamAtTermination(fe) {
+  if (!fe || !fe.terminated_at) return null;
+  var cutoff = fe.terminated_at;
+  var bestDate = null, bestTeam = null;
+
+  try {
+    var ids = [fe.id, fe.legacy_roster_id].filter(Boolean);
+    Object.keys(dailyAssignments || {}).forEach(function (key) {
+      for (var i = 0; i < ids.length; i++) {
+        var suffix = '_' + ids[i];
+        if (key.length <= suffix.length || key.slice(-suffix.length) !== suffix) continue;
+        var d = key.slice(0, key.length - suffix.length);
+        if (d > cutoff) return;
+        var val = dailyAssignments[key];
+        if (!val || val === 'OFF') return;
+        if (!bestDate || d > bestDate) { bestDate = d; bestTeam = val; }
+        return;
+      }
+    });
+  } catch (e) {}
+
+  try {
+    if (window.PentaHourOverrides && window.PentaHourOverrides.listAll) {
+      window.PentaHourOverrides.listAll().forEach(function (row) {
+        if (!row || row.employee_id !== fe.id || !row.team) return;
+        if (row.date > cutoff) return;
+        if (!bestDate || row.date > bestDate) { bestDate = row.date; bestTeam = row.team; }
+      });
+    }
+  } catch (e) {}
+
+  return bestTeam;
+}
+
 function getUnifiedRoster(asOfDate) {
   var rows = EMPLOYEE_ROSTER.slice();
   if (!window.PentaEmployees || !window.PentaEmployees.listSync) return rows;
@@ -32370,7 +32437,20 @@ function getUnifiedRoster(asOfDate) {
           id: fe.legacy_roster_id || fe.id,
           uuid: fe.id,
           name: fe.name,
-          defaultTeam: fe.team || fe.team_text || null,
+          // Terminated-history-preserved fix: terminateEmployee clears
+          // fe.team/fe.team_text going forward (see its own comment) --
+          // for a date genuinely BEFORE her termination, that live value
+          // being empty must never mean "no team that day." Prefer the
+          // frozen snapshot (migration 126, feature-detected -- may not
+          // exist yet) and fall back to deriving the same value live
+          // from her most recent assignment/override dated on or before
+          // her termination. A bare/current-roster call (asOfDate falsy)
+          // or a future/on-or-after-termination date never reaches this
+          // fallback at all -- isTerminatedAsOf already excluded the row
+          // entirely in those cases, same as before this fix.
+          defaultTeam: (fe.team || fe.team_text || null) || ((fe.status === 'terminated' && fe.terminated_at && asOfDate && asOfDate !== _ROSTER_ALL_HISTORY_ASOF && asOfDate < fe.terminated_at)
+            ? (fe.team_at_termination || (typeof _pentaDeriveTeamAtTermination === 'function' ? _pentaDeriveTeamAtTermination(fe) : null))
+            : null),
           role: Array.isArray(fe.role) ? fe.role : [],
           depot: null,
           fromFacade: true,
@@ -36532,6 +36612,17 @@ function resolveEmployeeDayHours(empId, d, dayIdx, weekHoursData, empHoursMapDat
 
   var dayTeam = getEmployeeTeam(empId, dk);
   var override = getEmpHours(empId, dk);
+
+  // Terminated-history-preserved fix: a real, explicit manual hour
+  // entry for this exact day must never be discarded just because the
+  // team can't otherwise be resolved -- this is the exact bug that hid
+  // a terminated employee's manually-corrected hours even though the
+  // override row itself was intact in the database the whole time. The
+  // override's own `team` field (already collected whenever one is
+  // saved) is authoritative enough to stand in for dayTeam here.
+  if (!dayTeam && override && override.team) {
+    dayTeam = override.team;
+  }
 
   // Weekend-hours-assignment-only fix -- PART 1 (the Blanca/Ana bug).
   // On a Saturday or Sunday, the default-team fallback never applies
