@@ -44451,6 +44451,9 @@ function openClientEdit(clientId) {
       <button type="button" class="ce-day-chip" data-day="sat">Sat</button>
       <button type="button" class="ce-day-chip" data-day="sun">Sun</button>
     </div>
+    <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;margin-bottom:12px">
+      <input type="checkbox" id="ce-pref-day-hard" ${c.pref_day_is_hard ? 'checked' : ''} style="accent-color:var(--accent)"> This day preference is a hard constraint
+    </label>
     <div style="display:grid;grid-template-columns:1fr;gap:10px;margin-bottom:20px">
       <div>
         <div style="font-size:13px;color:var(--muted);margin-bottom:4px;font-weight:500">Preferred time window</div>
@@ -44469,8 +44472,32 @@ function openClientEdit(clientId) {
           <option value="12_to_3" ${c.pref_time==='12_to_3'?'selected':''}>12pm–3pm</option>
           <option value="1_to_4" ${c.pref_time==='1_to_4'?'selected':''}>1pm–4pm</option>
         </select>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;margin-top:6px">
+          <input type="checkbox" id="ce-pref-time-hard" ${c.pref_time_is_hard ? 'checked' : ''} style="accent-color:var(--accent)"> Hard constraint
+        </label>
+      </div>
+      <div>
+        <div style="font-size:13px;color:var(--muted);margin-bottom:4px;font-weight:500">Preferred team</div>
+        <select id="ce-pref-team" class="field-input" style="width:100%">
+          <option value="">No preference</option>
+        </select>
+        <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;margin-top:6px">
+          <input type="checkbox" id="ce-pref-team-hard" ${c.pref_team_is_hard ? 'checked' : ''} style="accent-color:var(--accent)"> Hard constraint
+        </label>
       </div>
     </div>
+
+    <!-- SECTION: Employees to Avoid — Scheduling Intelligence Engine
+         Phase 1 (migration 128). Hard-only, one-directional. Writes
+         are immediate on add/remove, same reasoning as the employee
+         compatibility editor -- the scheduling engine can read this
+         list at any time, it shouldn't depend on whether the manager
+         happened to hit Save on an unrelated field. -->
+    <div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">Employees to Avoid</div>
+    <div id="ce-avoid-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+    <select id="ce-avoid-add" onchange="ceAvoidAdd(this.value); this.value=''" class="field-input" style="width:100%;margin-bottom:20px">
+      <option value="">+ Add employee…</option>
+    </select>
 
     <!-- SECTION: Job Sizing -->
     <div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">Job Sizing</div>
@@ -44700,6 +44727,12 @@ function openClientEdit(clientId) {
   // v11.0.15 (Build 2): paint the History section async.
   try { _renderClientHistorySection(c.id, 'ce-history-' + c.id); } catch (e) {}
 
+  // Scheduling Intelligence Engine Phase 1 -- preferred-team dropdown
+  // (preferred_team_id existed as a DB column with zero JS wiring
+  // before this feature) + the avoid-employees list.
+  if (typeof populateEmpTeamDropdown === 'function') populateEmpTeamDropdown('ce-pref-team', c.pref_team_id || null);
+  try { _renderClientAvoidSection(c); } catch (e) { console.warn('[Employees to Avoid section] edit wiring failed', e); }
+
   // Preferred-day chips: populate from c.pref_day, wire toggle behavior
   var _savedDays = prefDayParse(c.pref_day);
   document.querySelectorAll('#ce-pref-day-chips .ce-day-chip').forEach(function(btn){
@@ -44709,6 +44742,76 @@ function openClientEdit(clientId) {
       btn.setAttribute('aria-pressed', pressed ? 'false' : 'true');
     };
   });
+}
+
+// =====================================================================
+// Scheduling Intelligence Engine Phase 1 -- client avoid-employees
+// editor (migration 128, PentaClientAvoid facade). Writes happen
+// IMMEDIATELY on add/remove, same reasoning as the employee
+// compatibility editor in openEditStaff.
+// =====================================================================
+var _ceAvoidCurrentClientId = null;
+
+async function _renderClientAvoidSection(c) {
+  var clientId = c && c.uuid;
+  _ceAvoidCurrentClientId = clientId || null;
+  var listEl = document.getElementById('ce-avoid-list');
+  var addEl = document.getElementById('ce-avoid-add');
+  if (!clientId || !window.PentaClientAvoid || !listEl || !addEl) return;
+  if (!window.PentaClientAvoid.isReady()) {
+    try { await window.PentaClientAvoid.ready(); } catch (e) { console.warn('[_renderClientAvoidSection] ready() failed', e); }
+  }
+  if (_ceAvoidCurrentClientId !== clientId) return;
+
+  var avoidedIds = window.PentaClientAvoid.listFor(clientId);
+  var roster = (window.PentaEmployees && window.PentaEmployees.listSync) ? window.PentaEmployees.listSync() : [];
+  if (!avoidedIds.length) {
+    listEl.innerHTML = '<div style="font-size:12px;color:var(--muted)">None</div>';
+  } else {
+    listEl.innerHTML = avoidedIds.map(function(id) {
+      var e = roster.find(function(e) { return e.id === id; });
+      var name = e ? (e.name || ((e.first_name || '') + ' ' + (e.last_name || '')).trim()) : '(unknown employee)';
+      return '<div style="display:flex;align-items:center;justify-content:space-between;background:var(--input-bg);border:1px solid var(--input-border);border-radius:8px;padding:8px 10px;font-size:13px">'
+        + '<span>' + name + '</span>'
+        + '<button type="button" onclick="ceAvoidRemove(\'' + id + '\')" style="background:none;border:none;color:var(--red);font-size:16px;cursor:pointer;padding:0 4px" aria-label="Remove">\u00D7</button>'
+        + '</div>';
+    }).join('');
+  }
+
+  var taken = {};
+  avoidedIds.forEach(function(id) { taken[id] = true; });
+  var candidates = roster.filter(function(e) {
+    return !taken[e.id] && e.status !== 'terminated' && e.status !== 'archived' && !e.deleted_at;
+  }).sort(function(a, b) { return (a.name || '').localeCompare(b.name || ''); });
+  addEl.innerHTML = '<option value="">+ Add employee…</option>' + candidates.map(function(e) {
+    return '<option value="' + e.id + '">' + ((e.name || ((e.first_name || '') + ' ' + (e.last_name || '')).trim())) + '</option>';
+  }).join('');
+}
+
+async function ceAvoidAdd(employeeId) {
+  if (!employeeId || !_ceAvoidCurrentClientId || !window.PentaClientAvoid) return;
+  try {
+    await window.PentaClientAvoid.add(_ceAvoidCurrentClientId, employeeId);
+    var c = PentaClients.getClient(_ceAvoidCurrentClientId) || { uuid: _ceAvoidCurrentClientId };
+    await _renderClientAvoidSection(c);
+    showToast('Saved.', 'success');
+  } catch (e) {
+    console.error('[ceAvoidAdd] failed', e);
+    showToast('Could not save — try again.', 'error');
+  }
+}
+
+async function ceAvoidRemove(employeeId) {
+  if (!employeeId || !_ceAvoidCurrentClientId || !window.PentaClientAvoid) return;
+  try {
+    await window.PentaClientAvoid.remove(_ceAvoidCurrentClientId, employeeId);
+    var c = PentaClients.getClient(_ceAvoidCurrentClientId) || { uuid: _ceAvoidCurrentClientId };
+    await _renderClientAvoidSection(c);
+    showToast('Removed.', 'success');
+  } catch (e) {
+    console.error('[ceAvoidRemove] failed', e);
+    showToast('Could not remove — try again.', 'error');
+  }
 }
 
 // ── DYNAMIC PHONE LIST ──
@@ -45163,6 +45266,10 @@ async function saveClientEdit(clientId) {
     fc: newFreq,
     pref_day: prefDayPack(_selectedDays),
     pref_time: document.getElementById('ce-pref-time').value || null,
+    pref_team_id: (function(){ var v = document.getElementById('ce-pref-team'); return v && v.value ? v.value : null; })(),
+    pref_day_is_hard: !!(document.getElementById('ce-pref-day-hard') || {}).checked,
+    pref_time_is_hard: !!(document.getElementById('ce-pref-time-hard') || {}).checked,
+    pref_team_is_hard: !!(document.getElementById('ce-pref-team-hard') || {}).checked,
     estimated_minutes: (function(){
       var v = document.getElementById('ce-estimated-minutes').value;
       return v === '' ? null : Math.max(0, Math.round(Number(v)));
@@ -51075,7 +51182,276 @@ function openEditStaff(idx) {
       permLinkEl: document.getElementById('staff-edit-mgr-access-permlink')
     });
   } catch (e) { console.warn('[Manager Access section] edit-tab wiring failed', e); }
+  try { _renderStaffCompatSection(emp); } catch (e) { console.warn('[Scheduling Compatibility section] edit-tab wiring failed', e); }
   showStaffTab('view');
+}
+
+// =====================================================================
+// Scheduling Intelligence Engine Phase 1 -- employee compatibility
+// editor (migration 127, PentaEmployeeCompat facade). Writes happen
+// IMMEDIATELY on add/remove, not deferred to saveStaffEmployee()'s
+// Save button -- each write can touch a SECOND employee's record
+// that isn't even open in this modal (e.g. adding Nadia to Joanna's
+// cannot-work-with list also writes visibility onto Nadia's own
+// profile), so it can't wait for a Save click that only ever commits
+// the ONE profile currently open.
+// =====================================================================
+var _staffCompatCurrentEmpId = null;
+
+function _staffCompatRenderList(containerId, otherIds) {
+  var el = document.getElementById(containerId);
+  if (!el) return;
+  if (!otherIds.length) { el.innerHTML = '<div style="font-size:12px;color:var(--muted)">None</div>'; return; }
+  var roster = (window.PentaEmployees && window.PentaEmployees.listSync) ? window.PentaEmployees.listSync() : [];
+  el.innerHTML = otherIds.map(function(id) {
+    var other = roster.find(function(e) { return e.id === id; });
+    var name = other ? (other.name || ((other.first_name || '') + ' ' + (other.last_name || '')).trim()) : '(unknown employee)';
+    return '<div style="display:flex;align-items:center;justify-content:space-between;background:var(--input-bg);border:1px solid var(--input-border);border-radius:8px;padding:8px 10px;font-size:13px">'
+      + '<span>' + name + '</span>'
+      + '<button type="button" onclick="staffCompatRemove(\'' + id + '\')" style="background:none;border:none;color:var(--red);font-size:16px;cursor:pointer;padding:0 4px" aria-label="Remove">×</button>'
+      + '</div>';
+  }).join('');
+}
+
+async function _renderStaffCompatSection(emp) {
+  var employeeId = emp && emp.id;
+  _staffCompatCurrentEmpId = employeeId || null;
+  if (!employeeId || !window.PentaEmployeeCompat) return;
+  if (!window.PentaEmployeeCompat.isReady()) {
+    try { await window.PentaEmployeeCompat.ready(); } catch (e) { console.warn('[_renderStaffCompatSection] ready() failed', e); }
+  }
+  // The modal may have moved on to a different employee while this await
+  // was pending -- don't paint a stale employee's lists over the new one.
+  if (_staffCompatCurrentEmpId !== employeeId) return;
+
+  var pairs = window.PentaEmployeeCompat.pairsFor(employeeId);
+  _staffCompatRenderList('staff-compat-hard-list', pairs.hard);
+  _staffCompatRenderList('staff-compat-soft-list', pairs.soft);
+
+  var roster = (window.PentaEmployees && window.PentaEmployees.listSync) ? window.PentaEmployees.listSync() : [];
+  var taken = {};
+  pairs.hard.concat(pairs.soft).forEach(function(id) { taken[id] = true; });
+  var candidates = roster.filter(function(e) {
+    return e.id !== employeeId && !taken[e.id] && e.status !== 'terminated' && e.status !== 'archived' && !e.deleted_at;
+  }).sort(function(a, b) { return (a.name || '').localeCompare(b.name || ''); });
+
+  ['staff-compat-hard-add', 'staff-compat-soft-add'].forEach(function(selId) {
+    var sel = document.getElementById(selId);
+    if (!sel) return;
+    sel.innerHTML = '<option value="">+ Add employee…</option>' + candidates.map(function(e) {
+      return '<option value="' + e.id + '">' + ((e.name || ((e.first_name || '') + ' ' + (e.last_name || '')).trim())) + '</option>';
+    }).join('');
+  });
+}
+
+function _staffCompatEmpById(id) {
+  var roster = (window.PentaEmployees && window.PentaEmployees.listSync) ? window.PentaEmployees.listSync() : [];
+  return roster.find(function(e) { return e.id === id; }) || null;
+}
+
+async function staffCompatAdd(severity, otherId) {
+  if (!otherId || !_staffCompatCurrentEmpId || !window.PentaEmployeeCompat) return;
+  try {
+    await window.PentaEmployeeCompat.add(_staffCompatCurrentEmpId, otherId, severity === 'hard');
+    var emp = _staffCompatEmpById(_staffCompatCurrentEmpId);
+    if (emp) await _renderStaffCompatSection(emp);
+    showToast('Saved.', 'success');
+  } catch (e) {
+    console.error('[staffCompatAdd] failed', e);
+    showToast('Could not save — try again.', 'error');
+  }
+}
+
+async function staffCompatRemove(otherId) {
+  if (!otherId || !_staffCompatCurrentEmpId || !window.PentaEmployeeCompat) return;
+  try {
+    await window.PentaEmployeeCompat.remove(_staffCompatCurrentEmpId, otherId);
+    var emp = _staffCompatEmpById(_staffCompatCurrentEmpId);
+    if (emp) await _renderStaffCompatSection(emp);
+    showToast('Removed.', 'success');
+  } catch (e) {
+    console.error('[staffCompatRemove] failed', e);
+    showToast('Could not remove — try again.', 'error');
+  }
+}
+
+
+// =====================================================================
+// Scheduling Intelligence Engine Phase 1 -- Settings -> Scheduling
+// Rules modal (migrations 131/132). Same overlay pattern as
+// openPayrollSettingsModal/savePayrollSettings just above.
+// =====================================================================
+var SCHEDULING_SOFT_RULE_LABELS = {
+  client_preferred_time: "Client's preferred time",
+  client_preferred_team: "Client's preferred team",
+  client_preferred_day: "Client's preferred day",
+  route_geographic_clustering: 'Route geographic clustering',
+  revenue_per_employee_target: 'Revenue per employee target',
+  team_consistency: 'Team consistency',
+  soft_employee_incompatibilities: "Soft employee incompatibilities (\u201Cprefers not to work with\u201D)",
+  overtime_avoidance: 'Overtime avoidance',
+  workload_balance: 'Workload balance across teams',
+  preferred_driver_assignment: 'Preferred driver assignment',
+  preferred_team_leader_assignment: 'Preferred team leader assignment'
+};
+var _schedRulesWeights = []; // working copy of the 11 rows while the modal is open
+
+async function openSchedulingRulesModal() {
+  var sb = window.supabaseClient || (window.PentaAuth && window.PentaAuth.client);
+  var bid = window.PentaTenant && window.PentaTenant.current && window.PentaTenant.current();
+  if (!sb || !bid) { alert('Tenant not resolved -- refresh and try again.'); return; }
+
+  var config = null, weights = [], targetCents = null;
+  try {
+    var cr = await sb.from('business_scheduling_rules_config').select('*').eq('business_id', bid).maybeSingle();
+    if (cr.error && (cr.error.code === '42501' || /permission/i.test(cr.error.message || ''))) {
+      alert('Only owners and managers can view or edit scheduling rules.');
+      return;
+    }
+    config = cr.data || {};
+    var wr = await sb.from('business_scheduling_soft_rule_weights').select('*').eq('business_id', bid).order('priority');
+    weights = wr.data || [];
+    var tr = await sb.from('business_profit_targets').select('target_revenue_per_employee_hour_cents').eq('business_id', bid).maybeSingle();
+    targetCents = tr.data && tr.data.target_revenue_per_employee_hour_cents;
+  } catch (e) {
+    alert('Could not load scheduling rules: ' + (e.message || e));
+    return;
+  }
+  _schedRulesWeights = weights.slice();
+
+  var numField = function (id, label, value, step) {
+    return '<div style="font-size:12px;color:var(--muted);margin-bottom:6px">' + label + '</div>'
+      + '<input type="number" step="' + (step || '1') + '" min="0" id="' + id + '" value="' + (value != null ? value : '') + '" style="width:100%;box-sizing:border-box;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:ui-monospace,monospace;font-size:13px;padding:10px 12px;border-radius:8px;margin-bottom:14px;outline:none">';
+  };
+
+  var overlay = document.createElement('div');
+  overlay.id = 'scheduling-rules-overlay';
+  overlay.style.cssText = 'position:fixed;inset:0;z-index:900;background:rgba(0,0,0,0.78);display:flex;align-items:center;justify-content:center;padding:20px';
+  overlay.innerHTML = ''
+    + '<div style="background:var(--surface);width:100%;max-width:560px;max-height:90vh;overflow-y:auto;border-radius:14px;border:1px solid var(--border2);padding:22px">'
+    +   '<div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:16px">'
+    +     '<div style="font-size:17px;font-weight:700">⚙️ Scheduling Rules</div>'
+    +     '<button type="button" onclick="document.getElementById(\'scheduling-rules-overlay\').remove()" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);width:30px;height:30px;border-radius:50%;font-size:17px;cursor:pointer">×</button>'
+    +   '</div>'
+    +   '<div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">Thresholds</div>'
+    +   '<div style="font-size:12px;color:var(--muted);margin-bottom:6px">Revenue per employee target</div>'
+    +   '<div style="font-family:ui-monospace,monospace;font-size:13px;padding:10px 12px;border-radius:8px;background:var(--surface2);border:1px solid var(--border);margin-bottom:14px;color:var(--muted)">'
+    +     (targetCents != null ? '$' + (targetCents / 100).toFixed(2) : 'Not set') + ' -- set in Payroll → Profit Targets, not here'
+    +   '</div>'
+    + numField('sr-floor', 'Revenue per employee floor ($, below this is a strong soft violation)', config.revenue_per_employee_floor_cents != null ? (config.revenue_per_employee_floor_cents / 100).toFixed(2) : '', '0.01')
+    + numField('sr-max-houses', 'Max houses per team per day', config.max_houses_per_team_per_day, '1')
+    + numField('sr-min-houses', 'Min houses per team per day', config.min_houses_per_team_per_day, '1')
+    + numField('sr-max-ot-hours', 'Max weekly hours before overtime', config.max_weekly_hours_before_overtime, '0.5')
+    + numField('sr-pref-crew', 'Preferred crew size (leave blank for no preference)', config.preferred_crew_size, '1')
+    + numField('sr-max-crew', 'Max crew size (normal)', config.max_crew_size_normal, '1')
+    + numField('sr-max-crew-trainee', 'Max crew size (with trainee)', config.max_crew_size_with_trainee, '1')
+    + '<label style="display:flex;align-items:center;gap:8px;margin-bottom:18px;font-size:13px;cursor:pointer">'
+    +   '<input type="checkbox" id="sr-cross-office" ' + (config.allow_cross_office_coverage ? 'checked' : '') + '>'
+    +   'Allow cross-office coverage'
+    + '</label>'
+    +   '<div style="font-size:11px;font-weight:700;color:var(--muted);letter-spacing:.08em;text-transform:uppercase;margin-bottom:8px">Soft Rule Priority</div>'
+    +   '<div style="font-size:11px;color:var(--muted);margin-bottom:10px;line-height:1.4">Highest-priority rules matter most when the schedule can\'t satisfy everything. Use the arrows to reorder, or turn a rule off entirely.</div>'
+    +   '<div id="sr-weights-list"></div>'
+    +   '<div style="display:flex;gap:8px;margin-top:18px">'
+    +     '<button type="button" onclick="document.getElementById(\'scheduling-rules-overlay\').remove()" style="flex:1;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:\'DM Sans\',sans-serif;font-size:14px;font-weight:600;padding:11px;border-radius:10px;cursor:pointer">Cancel</button>'
+    +     '<button type="button" onclick="saveSchedulingRulesSettings()" style="flex:2;background:var(--accent);border:none;color:#fff;font-family:\'DM Sans\',sans-serif;font-size:14px;font-weight:700;padding:11px;border-radius:10px;cursor:pointer">Save</button>'
+    +   '</div>'
+    +   '<div id="sr-save-status" style="font-size:12px;color:var(--muted);min-height:18px;margin-top:10px"></div>'
+    + '</div>';
+  document.body.appendChild(overlay);
+  _renderSchedRulesWeightsList();
+}
+
+function _renderSchedRulesWeightsList() {
+  var el = document.getElementById('sr-weights-list');
+  if (!el) return;
+  var sorted = _schedRulesWeights.slice().sort(function (a, b) { return a.priority - b.priority; });
+  el.innerHTML = sorted.map(function (row, i) {
+    var label = SCHEDULING_SOFT_RULE_LABELS[row.rule_key] || row.rule_key;
+    return '<div style="display:flex;align-items:center;gap:8px;padding:8px 0;border-bottom:1px solid var(--border)">'
+      + '<label style="display:flex;align-items:center;gap:0"><input type="checkbox" data-rule-key="' + row.rule_key + '" ' + (row.enabled ? 'checked' : '') + ' onchange="_schedRuleToggle(\'' + row.rule_key + '\', this.checked)"></label>'
+      + '<span style="flex:1;font-size:13px;' + (row.enabled ? '' : 'color:var(--muted);text-decoration:line-through') + '">' + (i + 1) + '. ' + label + '</span>'
+      + '<button type="button" onclick="_schedRuleMove(\'' + row.rule_key + '\', -1)" ' + (i === 0 ? 'disabled' : '') + ' style="background:var(--surface2);border:1px solid var(--border);color:var(--text);width:28px;height:28px;border-radius:6px;cursor:pointer">↑</button>'
+      + '<button type="button" onclick="_schedRuleMove(\'' + row.rule_key + '\', 1)" ' + (i === sorted.length - 1 ? 'disabled' : '') + ' style="background:var(--surface2);border:1px solid var(--border);color:var(--text);width:28px;height:28px;border-radius:6px;cursor:pointer">↓</button>'
+      + '</div>';
+  }).join('');
+}
+
+function _schedRuleToggle(ruleKey, enabled) {
+  var row = _schedRulesWeights.find(function (r) { return r.rule_key === ruleKey; });
+  if (row) row.enabled = !!enabled;
+  _renderSchedRulesWeightsList();
+}
+
+function _schedRuleMove(ruleKey, dir) {
+  var sorted = _schedRulesWeights.slice().sort(function (a, b) { return a.priority - b.priority; });
+  var i = sorted.findIndex(function (r) { return r.rule_key === ruleKey; });
+  var j = i + dir;
+  if (i < 0 || j < 0 || j >= sorted.length) return;
+  var tmp = sorted[i].priority;
+  sorted[i].priority = sorted[j].priority;
+  sorted[j].priority = tmp;
+  _renderSchedRulesWeightsList();
+}
+
+async function saveSchedulingRulesSettings() {
+  var sb = window.supabaseClient || (window.PentaAuth && window.PentaAuth.client);
+  var bid = window.PentaTenant && window.PentaTenant.current && window.PentaTenant.current();
+  var statusEl = document.getElementById('sr-save-status');
+  if (!sb || !bid) { if (statusEl) statusEl.textContent = 'Not connected -- refresh and try again.'; return; }
+
+  function dollarsToCents(id) {
+    var v = (document.getElementById(id).value || '').trim();
+    if (v === '') return null;
+    var n = Math.round(parseFloat(v) * 100);
+    if (isNaN(n) || n < 0) throw new Error('Enter a dollar amount of 0 or more.');
+    return n;
+  }
+  function intVal(id, required) {
+    var v = (document.getElementById(id).value || '').trim();
+    if (v === '') { if (required) throw new Error('This field is required.'); return null; }
+    var n = parseInt(v, 10);
+    if (isNaN(n) || n < 0) throw new Error('Enter a whole number of 0 or more.');
+    return n;
+  }
+  function numVal(id) {
+    var v = (document.getElementById(id).value || '').trim();
+    var n = parseFloat(v);
+    if (v === '' || isNaN(n) || n <= 0) throw new Error('Enter a number greater than 0.');
+    return n;
+  }
+
+  var currentUserId = null;
+  try { var ures = await sb.auth.getUser(); currentUserId = ures && ures.data && ures.data.user && ures.data.user.id; } catch (e) {}
+
+  try {
+    if (statusEl) statusEl.textContent = 'Saving…';
+    var configPatch = {
+      business_id: bid,
+      revenue_per_employee_floor_cents: dollarsToCents('sr-floor'),
+      max_houses_per_team_per_day: intVal('sr-max-houses', true),
+      min_houses_per_team_per_day: intVal('sr-min-houses', true),
+      max_weekly_hours_before_overtime: numVal('sr-max-ot-hours'),
+      preferred_crew_size: intVal('sr-pref-crew', false),
+      max_crew_size_normal: intVal('sr-max-crew', true),
+      max_crew_size_with_trainee: intVal('sr-max-crew-trainee', true),
+      allow_cross_office_coverage: !!document.getElementById('sr-cross-office').checked,
+      updated_by: currentUserId
+    };
+    var cres = await sb.from('business_scheduling_rules_config').upsert(configPatch, { onConflict: 'business_id' });
+    if (cres.error) throw cres.error;
+
+    var weightRows = _schedRulesWeights.map(function (r) {
+      return { business_id: bid, rule_key: r.rule_key, priority: r.priority, enabled: !!r.enabled, updated_by: currentUserId };
+    });
+    var wres = await sb.from('business_scheduling_soft_rule_weights').upsert(weightRows, { onConflict: 'business_id,rule_key' });
+    if (wres.error) throw wres.error;
+
+    if (statusEl) statusEl.textContent = 'Saved.';
+    setTimeout(function () { var ov = document.getElementById('scheduling-rules-overlay'); if (ov) ov.remove(); }, 650);
+  } catch (e) {
+    if (statusEl) statusEl.textContent = 'Could not save: ' + (e.message || e);
+  }
 }
 
 function previewStaffDoc(input, id) {
@@ -62948,6 +63324,26 @@ function _p3dPage(dir) {
         <input type="date" id="staff-earliest-start" style="width:100%;background:var(--input-bg);border:1px solid var(--input-border);border-radius:9px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:15px;padding:11px 14px;outline:none">
       </div>
 
+      <!-- SCHEDULING COMPATIBILITY — Scheduling Intelligence Engine Phase 1
+           (migration 127). Writes are immediate on add/remove, not
+           deferred to this form's Save button -- see
+           _renderStaffCompatSection's own comment for why. -->
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin:20px 0 12px">Scheduling Compatibility</div>
+      <div style="margin-bottom:14px">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">🚫 Cannot work with (hard)</div>
+        <div id="staff-compat-hard-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+        <select id="staff-compat-hard-add" onchange="staffCompatAdd('hard', this.value); this.value=''" style="width:100%;background:var(--input-bg);border:1px solid var(--input-border);border-radius:9px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:14px;padding:10px 14px;outline:none;appearance:none">
+          <option value="">+ Add employee…</option>
+        </select>
+      </div>
+      <div style="margin-bottom:14px">
+        <div style="font-size:12px;color:var(--muted);margin-bottom:6px">⚠️ Prefers not to work with (soft)</div>
+        <div id="staff-compat-soft-list" style="display:flex;flex-direction:column;gap:6px;margin-bottom:8px"></div>
+        <select id="staff-compat-soft-add" onchange="staffCompatAdd('soft', this.value); this.value=''" style="width:100%;background:var(--input-bg);border:1px solid var(--input-border);border-radius:9px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:14px;padding:10px 14px;outline:none;appearance:none">
+          <option value="">+ Add employee…</option>
+        </select>
+      </div>
+
       <!-- EMERGENCY CONTACT -->
       <div style="font-size:12px;color:var(--muted);margin-bottom:6px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin:20px 0 12px">Emergency Contact</div>
       <div style="margin-bottom:14px"><div style="font-size:12px;color:var(--muted);margin-bottom:6px">Name</div><input type="text" id="staff-em-name" style="width:100%;background:var(--input-bg);border:1px solid var(--input-border);border-radius:9px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:15px;padding:11px 14px;outline:none"></div>
@@ -64647,6 +65043,14 @@ function _p3dPage(dir) {
         <button onclick="openPayrollSettingsModal()" style="flex:1;background:rgba(251,191,36,0.18);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;padding:10px 12px;border-radius:10px;cursor:pointer">💰 Configure payroll settings</button>
       </div>
       <div id="admin-payroll-status" style="padding:0 14px 12px;font-size:12px;color:rgba(255,255,255,0.6)"></div>
+    </div>
+
+    <!-- Scheduling Intelligence Engine Phase 1 (migrations 131/132). -->
+    <div class="admin-sec" id="admin-scheduling-rules-sec">
+      <div style="padding:12px 14px 8px;font-size:11px;font-weight:700;color:rgba(255,255,255,0.60);text-transform:uppercase;letter-spacing:0.08em">Scheduling Rules</div>
+      <div class="admin-row" style="gap:8px">
+        <button onclick="openSchedulingRulesModal()" style="flex:1;background:rgba(79,142,247,0.18);border:1px solid rgba(79,142,247,0.45);color:#bfdbfe;font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;padding:10px 12px;border-radius:10px;cursor:pointer">⚙️ Configure scheduling rules</button>
+      </div>
     </div>
 
     <!-- Client Health Scoring. Config lives in
