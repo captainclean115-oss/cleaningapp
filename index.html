@@ -52183,6 +52183,13 @@ var _scheduleAuditSelected = {}; // violationKey -> true, for batch approve
 async function openScheduleAuditView() {
   var v = document.getElementById('schedule-audit-view');
   if (!v) return;
+  // This view's only entry point is a button inside #admin-view, which
+  // is never closed otherwise -- both share z-index:260 and this view
+  // sits earlier in the DOM, so #admin-view would render on top of it
+  // (equal z-index, later-in-DOM wins) if left active. Close Admin so
+  // the audit view is actually visible, and reopen it on close (below)
+  // so "back" returns the user to where they came from.
+  try { closeAdminScreen(); } catch (e) {}
   v.classList.add('active'); v.setAttribute('aria-hidden', 'false');
   document.body.classList.add('overlay-open');
   var fromEl = document.getElementById('sa-from-date'), toEl = document.getElementById('sa-to-date');
@@ -52199,6 +52206,7 @@ function closeScheduleAuditView() {
   if (!v) return;
   v.classList.remove('active'); v.setAttribute('aria-hidden', 'true');
   document.body.classList.remove('overlay-open');
+  try { openAdminScreen(); } catch (e) {}
 }
 
 function _scheduleAuditViolationKey(v) {
