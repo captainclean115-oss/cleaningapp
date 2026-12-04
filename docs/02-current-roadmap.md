@@ -258,3 +258,10 @@ Don't do it now. Wait for 12-18 months and 30+ Maids franchisees on Penta with o
 - Financial intelligence layer foundational (not premium add-on)
 - Don't use ElevenLabs Conversational AI bundle — keep architecture decoupled
 - August 10, 2026: Strategy session captured the Financial Intelligence and Adaptive Operations Layer as a future-features section (cash flow forecasting, labor optimization, client health scoring, employee profile enrichment, intelligent team assembly, adaptive schedule triage, role-based dashboards, real-time schedule progress indicators). Not being built now — current active work (audit_log foundation, Sync Report Phase 1) continues unchanged. Build sequence and design principles documented for when it's picked up.
+
+## Known Bugs (Not Yet Investigated)
+
+Surfaced via browser console while smoke-testing the Scheduling Intelligence Engine Phase 1 branch (2026-12-04) — unrelated to that feature, flagged for later investigation rather than fixed in passing.
+
+- **`get_team_device` RPC returning 400, repeatedly, in the browser console.** Not yet investigated — unknown whether this is a missing parameter, a stale call site, or a real backend issue. Need to reproduce and check Edge Function/RPC logs before diagnosing.
+- **`[hours] renderHoursTable team-lookup assertion FAILED` warning.** An existing internal assertion in the Hours table's team-lookup logic is firing. Not yet investigated — need to find the assertion, understand what it expects, and determine whether the underlying team-lookup data is actually wrong or the assertion itself is stale/too strict.
