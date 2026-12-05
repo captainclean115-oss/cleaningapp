@@ -20930,9 +20930,9 @@ async function renderStaffInbox() {
     var bgColor = urgent ? 'rgba(248,113,113,0.06)' : 'var(--surface)';
     var empLang = _pentaChatLastEmpLang[id] || 'en';
     return '<div onclick="openStaffChat(\''+id+'\')" style="display:flex;gap:12px;padding:12px;background:'+bgColor+';border:1px solid '+borderColor+';border-radius:12px;margin-bottom:8px;cursor:pointer;'+(urgent?'box-shadow:0 0 0 1px rgba(248,113,113,0.3)':'')+'">'
-      + '<div style="width:40px;height:40px;border-radius:50%;background:'+color+';color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;flex-shrink:0">'+initial+'</div>'
+      + '<div style="width:40px;height:40px;border-radius:50%;background:'+color+';color:#fff;display:flex;align-items:center;justify-content:center;font-weight:700;font-size:16px;flex-shrink:0">'+escapeHtml(initial)+'</div>'
       + '<div style="flex:1;min-width:0">'
-      + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><div style="font-size:14px;font-weight:600;color:var(--text)">'+name+' <span style="font-size:11px;color:var(--muted);font-weight:500">· '+team+(empLang&&empLang!=='en'?' · '+(LANG_CODE_LABEL[empLang]||empLang):'')+'</span>'+(urgent?' <span style="font-size:9px;background:var(--red);color:#fff;padding:1px 6px;border-radius:6px;margin-left:4px;font-weight:700;letter-spacing:.04em">URGENT</span>':'')+'</div><div style="font-size:11px;color:var(--muted);white-space:nowrap">'+when+'</div></div>'
+      + '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px"><div style="font-size:14px;font-weight:600;color:var(--text)">'+escapeHtml(name)+' <span style="font-size:11px;color:var(--muted);font-weight:500">· '+escapeHtml(team)+(empLang&&empLang!=='en'?' · '+(LANG_CODE_LABEL[empLang]||empLang):'')+'</span>'+(urgent?' <span style="font-size:9px;background:var(--red);color:#fff;padding:1px 6px;border-radius:6px;margin-left:4px;font-weight:700;letter-spacing:.04em">URGENT</span>':'')+'</div><div style="font-size:11px;color:var(--muted);white-space:nowrap">'+when+'</div></div>'
       + '<div style="font-size:13px;color:'+(unread>0?'var(--text)':'var(--muted)')+';margin-top:2px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;'+(unread>0?'font-weight:600':'')+'">'+escapeHtml(preview)+'</div>'
       + '</div>'
       + (unread>0 ? '<div style="background:'+(urgent?'var(--red)':'var(--accent)')+';color:#fff;font-size:11px;font-weight:700;padding:2px 8px;border-radius:10px;align-self:center">'+unread+'</div>' : '')
@@ -22517,10 +22517,10 @@ function _claireRenderHistoryTranscript(messages) {
     var m = messages[i];
     if (!m) continue;
     if (m.role === 'user' && typeof m.content === 'string') {
-      _claireRenderBubble('user', m.content);
+      _claireRenderBubble('user', _claireEscapeHtml(m.content));
     } else if (m.role === 'assistant' && Array.isArray(m.content)) {
       var text = m.content.filter(function(b){ return b && b.type === 'text'; }).map(function(b){ return b.text; }).join('');
-      if (text) _claireRenderBubble('claire', text);
+      if (text) _claireRenderBubble('claire', _claireRenderDraftBlock(text));
     }
   }
 }
@@ -22722,12 +22722,12 @@ function claireEnsureIntro() {
   var greet = hr < 12 ? 'Morning' : hr < 17 ? 'Afternoon' : 'Evening';
   var actor = (typeof getCurrentActor === 'function') ? getCurrentActor() : '';
   var name = (actor && actor !== 'Manager') ? ', ' + actor : '';
-  _claireRenderBubble('claire', greet + name + '! I\'m Claire — your AI assistant. Ask me anything: schedules, clients, revenue, or just tell me what to do.');
+  _claireRenderBubble('claire', greet + _claireEscapeHtml(name) + '! I\'m Claire — your AI assistant. Ask me anything: schedules, clients, revenue, or just tell me what to do.');
 }
 
 function claireAddUserMsg(text) {
   claireHideTyping();
-  _claireRenderBubble('user', text);
+  _claireRenderBubble('user', _claireEscapeHtml(text));
 }
 
 function claireShowTyping() {
@@ -22777,7 +22777,7 @@ var _claireSilent = false;
 // inline so they live cleanly inside the chat bubble. HTML is escaped first
 // so any stray < or & in the model's output can't break out as real markup.
 function _claireMarkdownToHtml(text) {
-  function esc(s){ return String(s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;'); }
+  function esc(s){ return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;'); }
   var lines = esc(text).split(/\r?\n/);
   var blocks = [];
   var i = 0;
@@ -22835,7 +22835,8 @@ function claireReply(msg, mode) {
 // unchanged, byte-for-byte, exactly like before this fix.
 function _claireRenderDraftBlock(msg) {
   var m = /```([\s\S]*?)```/.exec(String(msg == null ? '' : msg));
-  if (!m) return msg;
+  if (!m) return _claireEscapeHtml(msg);
+  msg = String(msg);
   var before = msg.slice(0, m.index).trim();
   var after = msg.slice(m.index + m[0].length).trim();
   var draftText = m[1].replace(/^\n/, '').replace(/\n$/, '');
@@ -27325,7 +27326,7 @@ function _claireProposalSummary(toolName, input) {
 }
 
 function _claireEscapeHtml(s) {
-  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+  return String(s == null ? '' : s).replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;').replace(/'/g,'&#39;');
 }
 
 // Claire-draft-and-fallback fix: a PENDING proposal is stale when
@@ -27618,7 +27619,7 @@ async function _executeClaireToolCallInner(toolCall, message) {
     var dayLabel = new Date(result.date+'T00:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
     var status = document.getElementById('voice-cmd-status');
     status.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><span style="font-size:14px">✦</span><span style="font-size:14px;font-weight:600;color:var(--accent)">Claire</span></div>'
-      +'<div style="font-size:13px;color:var(--text);margin-bottom:10px;line-height:1.4">'+(message || 'I\'ll schedule <strong>'+client.fn+' '+client.ln+'</strong> for <strong>'+dayLabel+'</strong> at <strong>'+result.timeDisplay+'</strong> with <strong style="color:'+_pentaTeamColor(result.team, 'var(--text)')+'">Team '+result.team+'</strong>.')+'</div>'
+      +'<div style="font-size:13px;color:var(--text);margin-bottom:10px;line-height:1.4">'+(message ? _claireEscapeHtml(message) : 'I\'ll schedule <strong>'+_claireEscapeHtml(client.fn+' '+client.ln)+'</strong> for <strong>'+dayLabel+'</strong> at <strong>'+result.timeDisplay+'</strong> with <strong style="color:'+_pentaTeamColor(result.team, 'var(--text)')+'">Team '+_claireEscapeHtml(result.team)+'</strong>.')+'</div>'
       +'<div style="display:flex;gap:8px">'
       +'<button onclick="cancelVoiceCmd()" style="flex:1;padding:12px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--muted);font-family:DM Sans,sans-serif;font-size:14px;cursor:pointer">No</button>'
       +'<button onclick="executeScheduleCmd()" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:14px;font-weight:700;cursor:pointer">Yes, do it</button>'
@@ -28047,11 +28048,11 @@ async function _executeClaireToolCallInner(toolCall, message) {
 
     var status2 = document.getElementById('voice-cmd-status');
     status2.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><span style="font-size:14px">✦</span><span style="font-size:14px;font-weight:600;color:var(--accent)">Claire</span></div>'
-      +'<div style="font-size:13px;color:var(--text);margin-bottom:8px;line-height:1.4">'+(message||'Done! I changed <strong>'+fClient.fn+' '+fClient.ln+'</strong> from '+oldFreq+' to <strong>'+newFreq.freq+'</strong>. Generated '+((jobs.filter(function(j){return j.clientId===fClient.id&&j.date>=todayKey2;}).length))+' future cleans. Next clean: <strong>'+nextCleanLabel+'</strong>.')+'</div>'
-      +'<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;font-size:12px;color:var(--muted);line-height:1.5">'+smsText+'</div>'
+      +'<div style="font-size:13px;color:var(--text);margin-bottom:8px;line-height:1.4">'+(message ? _claireEscapeHtml(message) : 'Done! I changed <strong>'+_claireEscapeHtml(fClient.fn+' '+fClient.ln)+'</strong> from '+_claireEscapeHtml(oldFreq)+' to <strong>'+_claireEscapeHtml(newFreq.freq)+'</strong>. Generated '+((jobs.filter(function(j){return j.clientId===fClient.id&&j.date>=todayKey2;}).length))+' future cleans. Next clean: <strong>'+nextCleanLabel+'</strong>.')+'</div>'
+      +'<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;font-size:12px;color:var(--muted);line-height:1.5">'+_claireEscapeHtml(smsText)+'</div>'
       +'<div style="display:flex;gap:8px">'
       +'<button onclick="document.getElementById(\'voice-cmd-status\').style.display=\'none\'" style="flex:1;padding:12px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--muted);font-family:DM Sans,sans-serif;font-size:13px;cursor:pointer">Done</button>'
-      +'<button onclick="claireSendSms(\''+fClient.id+'\',\''+smsText.replace(/'/g,"\\'")+'\')" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:13px;font-weight:700;cursor:pointer">Send Message</button>'
+      +'<button data-client-id="'+_claireEscapeHtml(fClient.id)+'" data-sms-text="'+_claireEscapeHtml(smsText)+'" onclick="claireSendSms(this.dataset.clientId, this.dataset.smsText)" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:13px;font-weight:700;cursor:pointer">Send Message</button>'
       +'</div>';
     _claireLastToolResult = 'Changed '+fClient.fn+' '+fClient.ln+' from '+oldFreq+' to '+newFreq.freq+'. Regenerated future cleans through 6 months. Next clean: '+nextCleanLabel+'. An SMS draft is showing for Tom to review and send.';
 
@@ -28812,11 +28813,11 @@ async function _executeClaireToolCallInner(toolCall, message) {
     var invMsg = 'Hi '+invClient.fn+'! This is a friendly reminder from ' + _bizF2 + ' that there is an outstanding balance of $'+Math.round(invClient.bal)+' on your account. You can pay by check, Venmo, or Zelle. Please let us know if you have any questions!' + _sign2;
     var status4 = document.getElementById('voice-cmd-status');
     status4.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><span style="font-size:14px">✦</span><span style="font-size:14px;font-weight:600;color:var(--accent)">Claire</span></div>'
-      +'<div style="font-size:13px;color:var(--text);margin-bottom:8px">'+(message||invClient.fn+' '+invClient.ln+' owes $'+Math.round(invClient.bal)+'. Here\'s the invoice message:')+'</div>'
-      +'<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;font-size:12px;color:var(--text);line-height:1.5">'+invMsg+'</div>'
+      +'<div style="font-size:13px;color:var(--text);margin-bottom:8px">'+(message ? _claireEscapeHtml(message) : _claireEscapeHtml(invClient.fn+' '+invClient.ln)+' owes $'+Math.round(invClient.bal)+'. Here\'s the invoice message:')+'</div>'
+      +'<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;font-size:12px;color:var(--text);line-height:1.5">'+_claireEscapeHtml(invMsg)+'</div>'
       +'<div style="display:flex;gap:8px">'
       +'<button onclick="document.getElementById(\'voice-cmd-status\').style.display=\'none\'" style="flex:1;padding:12px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--muted);font-family:DM Sans,sans-serif;font-size:13px;cursor:pointer">Cancel</button>'
-      +'<button onclick="claireSendSms(\''+invClient.id+'\',\''+invMsg.replace(/'/g,"\\'")+'\')" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:13px;font-weight:700;cursor:pointer">Send Invoice</button>'
+      +'<button data-client-id="'+_claireEscapeHtml(invClient.id)+'" data-sms-text="'+_claireEscapeHtml(invMsg)+'" onclick="claireSendSms(this.dataset.clientId, this.dataset.smsText)" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:13px;font-weight:700;cursor:pointer">Send Invoice</button>'
       +'</div>';
     _claireLastToolResult = 'Prepared invoice reminder for '+invClient.fn+' '+invClient.ln+' ($'+Math.round(invClient.bal)+' outstanding). Draft showing in UI for Tom to review and send.';
     return;
@@ -28839,11 +28840,11 @@ async function _executeClaireToolCallInner(toolCall, message) {
     var ph = (mClient.ph||'').replace(/\D/g,'');
     var status3 = document.getElementById('voice-cmd-status');
     status3.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><span style="font-size:14px">✦</span><span style="font-size:14px;font-weight:600;color:var(--accent)">Claire</span></div>'
-      +'<div style="font-size:13px;color:var(--text);margin-bottom:8px">'+(message||'Here\'s the message for '+mClient.fn+' '+mClient.ln+':')+'</div>'
-      +'<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;font-size:12px;color:var(--text);line-height:1.5">'+input.message+'</div>'
+      +'<div style="font-size:13px;color:var(--text);margin-bottom:8px">'+(message ? _claireEscapeHtml(message) : 'Here\'s the message for '+_claireEscapeHtml(mClient.fn+' '+mClient.ln)+':')+'</div>'
+      +'<div style="background:var(--bg);border:1px solid var(--border);border-radius:8px;padding:10px;margin-bottom:10px;font-size:12px;color:var(--text);line-height:1.5">'+_claireEscapeHtml(input.message)+'</div>'
       +'<div style="display:flex;gap:8px">'
       +'<button onclick="document.getElementById(\'voice-cmd-status\').style.display=\'none\'" style="flex:1;padding:12px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--muted);font-family:DM Sans,sans-serif;font-size:13px;cursor:pointer">Cancel</button>'
-      +'<button onclick="claireSendSms(\''+mClient.id+'\',\''+input.message.replace(/'/g,"\\'")+'\')" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:13px;font-weight:700;cursor:pointer">Send</button>'
+      +'<button data-client-id="'+_claireEscapeHtml(mClient.id)+'" data-sms-text="'+_claireEscapeHtml(input.message)+'" onclick="claireSendSms(this.dataset.clientId, this.dataset.smsText)" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:13px;font-weight:700;cursor:pointer">Send</button>'
       +'</div>';
     _claireLastToolResult = 'Prepared message to '+mClient.fn+' '+mClient.ln+': "'+input.message+'". Draft showing in UI for Tom to review and send.';
 
@@ -29254,7 +29255,7 @@ async function _executeClaire_legacy(action, message) {
 
     var dayLabel = new Date(result.date+'T00:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
     status.innerHTML = '<div style="display:flex;align-items:center;gap:6px;margin-bottom:10px"><span style="font-size:14px">✦</span><span style="font-size:14px;font-weight:600;color:var(--accent)">Claire</span></div>'
-      +'<div style="font-size:13px;color:var(--text);margin-bottom:10px;line-height:1.4">'+(message || 'I\'ll schedule <strong>'+result.clientName+'</strong> for <strong>'+dayLabel+'</strong> at <strong>'+result.timeDisplay+'</strong> with <strong style="color:'+_pentaTeamColor(result.team, 'var(--text)')+'">Team '+result.team+'</strong>.')+'</div>'
+      +'<div style="font-size:13px;color:var(--text);margin-bottom:10px;line-height:1.4">'+(message ? _claireEscapeHtml(message) : 'I\'ll schedule <strong>'+_claireEscapeHtml(result.clientName)+'</strong> for <strong>'+dayLabel+'</strong> at <strong>'+result.timeDisplay+'</strong> with <strong style="color:'+_pentaTeamColor(result.team, 'var(--text)')+'">Team '+_claireEscapeHtml(result.team)+'</strong>.')+'</div>'
       +'<div style="display:flex;gap:8px">'
       +'<button onclick="cancelVoiceCmd()" style="flex:1;padding:12px;background:var(--surface2);border:1px solid var(--border);border-radius:10px;color:var(--muted);font-family:DM Sans,sans-serif;font-size:14px;cursor:pointer">No</button>'
       +'<button onclick="executeScheduleCmd()" style="flex:1;padding:12px;background:var(--green);border:none;border-radius:10px;color:#000;font-family:DM Sans,sans-serif;font-size:14px;font-weight:700;cursor:pointer">Yes, do it</button>'
@@ -29821,15 +29822,15 @@ function renderMainEmployees() {
     appList.innerHTML = pending.map((app, i) => {
       const realIdx = apps.findIndex(a => a === app);
       return `<div class="app-card">
-        <div class="app-card-name">${app.firstName} ${app.lastName}</div>
+        <div class="app-card-name">${escapeHtml(app.firstName)} ${escapeHtml(app.lastName)}</div>
         <div class="app-card-meta">
-          📱 ${app.phone} · 📍 ${app.city}
+          📱 ${escapeHtml(app.phone)} · 📍 ${escapeHtml(app.city)}
           ${app.hasLicense === 'yes' ? ' · 🚗 Has license' : ''}
-          · 🌐 ${(app.languages||[]).join(', ')}
+          · 🌐 ${escapeHtml((app.languages||[]).join(', '))}
         </div>
         <div style="font-size:12px;color:var(--muted);margin-bottom:8px">
-          Available: ${(app.availDays||[]).join(', ')} · ${app.prefHours||''}
-          ${app.experience && app.experience !== 'none' ? ' · ' + app.experience + ' exp' : ''}
+          Available: ${escapeHtml((app.availDays||[]).join(', '))} · ${escapeHtml(app.prefHours||'')}
+          ${app.experience && app.experience !== 'none' ? ' · ' + escapeHtml(app.experience) + ' exp' : ''}
         </div>
         <div class="app-actions">
           <button class="app-approve" onclick="approveMainApp(${realIdx})">✓ Approve & Add</button>
@@ -29859,13 +29860,13 @@ function renderMainEmployees() {
       return `<div class="emp-card" style="opacity:0.6;border-left:3px solid var(--red)">
         <div class="emp-dot" style="background:var(--red)"></div>
         <div class="emp-info">
-          <div class="emp-name">${emp.name}</div>
+          <div class="emp-name">${escapeHtml(emp.name)}</div>
           <div class="emp-meta">
             <span style="color:var(--red)">${_terminationReasonLabel(emp.termination_reason)}</span>
-            ${emp.terminated_at ? `<span style="color:var(--muted)">${emp.terminated_at}</span>` : ''}
+            ${emp.terminated_at ? `<span style="color:var(--muted)">${escapeHtml(emp.terminated_at)}</span>` : ''}
             ${emp.eligible_for_rehire === false ? '<span style="color:var(--red)">✗ No rehire</span>' : '<span style="color:var(--green)">✓ Rehire OK</span>'}
           </div>
-          ${emp.termination_notes ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${emp.termination_notes}</div>` : ''}
+          ${emp.termination_notes ? `<div style="font-size:11px;color:var(--muted);margin-top:3px">${escapeHtml(emp.termination_notes)}</div>` : ''}
         </div>
         <button class="emp-edit-btn" style="background:rgba(52,211,153,0.18);border:1px solid rgba(52,211,153,0.45);color:#34d399" onclick="event.stopPropagation();rehireEmployeeWithConfirm(${realIdx},'main')">Rehire</button>
         <button class="emp-edit-btn" onclick="openMainEmpEdit(${realIdx})">View / Edit</button>
@@ -29874,9 +29875,9 @@ function renderMainEmployees() {
     return `<div class="emp-card" style="${emp.status==='inactive'?'opacity:0.5':''}">
       <div class="emp-dot" style="background:${color}"></div>
       <div class="emp-info">
-        <div class="emp-name">${emp.name}</div>
+        <div class="emp-name">${escapeHtml(emp.name)}</div>
         <div class="emp-meta">
-          <span style="color:${color};font-weight:600">${emp.team}</span>
+          <span style="color:${color};font-weight:600">${escapeHtml(emp.team)}</span>
           ${emp.payRate ? `<span style="color:var(--green)">$${parseFloat(emp.payRate).toFixed(2)}/hr</span>` : '<span style="color:var(--red)">No pay rate</span>'}
           <span>${langLabel}</span>
           ${emp.status === 'inactive' ? '<span style="color:var(--red)">Inactive</span>' : ''}
@@ -30389,7 +30390,7 @@ async function renderTeamManager(opts) {
           const roleIcons = emp.role.map(r => r === 'D' ? '🚗' : r === 'TL' ? '⭐' : r).join(' ');
           const roleStr = emp.role.length ? ' ' + roleIcons : '';
           return `<div style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
-            <span style="font-size:14px">${emp.name}<span style="font-size:11px;color:var(--muted)">${roleStr}</span></span>
+            <span style="font-size:14px">${escapeHtml(emp.name)}<span style="font-size:11px;color:var(--muted)">${roleStr}</span></span>
             <div style="display:flex;gap:6px">
             <button onclick="openDayOffPicker('${emp.id}','${dateStr}')"
               style="background:var(--surface);border:1px solid rgba(239,68,68,0.3);color:var(--red);font-family:'DM Sans',sans-serif;font-size:12px;padding:4px 10px;border-radius:12px;cursor:pointer">
@@ -30446,7 +30447,7 @@ async function renderTeamManager(opts) {
                 _adminEsc(_offInfo && _offInfo.status_type ? DAY_OFF_CATEGORY_LABELS[_offInfo.status_type] : 'Day Off') + '</span>')
             : '';
           return `<div style="display:flex;align-items:center;justify-content:space-between;padding:6px 0;border-bottom:1px solid var(--border)">
-          <span style="font-size:14px">${emp.name} ${emp.floater ? '<span style="font-size:10px;color:var(--amber)">FLOATER</span>' : ''} ${_offBadge}</span>
+          <span style="font-size:14px">${escapeHtml(emp.name)} ${emp.floater ? '<span style="font-size:10px;color:var(--amber)">FLOATER</span>' : ''} ${_offBadge}</span>
           <div style="display:flex;gap:6px">
             <button onclick="openDayOffPicker('${emp.id}','${dateStr}')"
               style="background:var(--surface);border:1px solid rgba(239,68,68,0.3);color:var(--red);font-family:'DM Sans',sans-serif;font-size:12px;padding:4px 10px;border-radius:12px;cursor:pointer">
@@ -30490,7 +30491,7 @@ async function renderTeamManager(opts) {
             : '';
           return `
           <div style="padding:8px 0;border-bottom:1px solid var(--border)">
-            <div style="font-size:14px;color:var(--muted);margin-bottom:6px">${emp.name}${emp.fromPortal ? ' <span style="font-size:10px;background:rgba(108,143,255,0.2);color:var(--accent);padding:1px 6px;border-radius:8px">New</span>' : ''} ${_offBadge2}</div>
+            <div style="font-size:14px;color:var(--muted);margin-bottom:6px">${escapeHtml(emp.name)}${emp.fromPortal ? ' <span style="font-size:10px;background:rgba(108,143,255,0.2);color:var(--accent);padding:1px 6px;border-radius:8px">New</span>' : ''} ${_offBadge2}</div>
             <div style="display:flex;flex-wrap:wrap;gap:5px">
               ${teams.map(t => `<button onclick="quickAssign('${emp.id}','${t}','${dateStr}')"
                 style="background:${_pentaTeamColor(t)}22;border:1px solid ${_pentaTeamColor(t)}44;color:${_pentaTeamColor(t)};font-family:'DM Sans',sans-serif;font-size:12px;padding:4px 10px;border-radius:8px;cursor:pointer">${t}</button>`).join('')}
@@ -32144,7 +32145,7 @@ async function openRosterEmpEdit(empId) {
 
   sheet.innerHTML = `
     <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:20px">
-      <div style="font-size:17px;font-weight:700">${emp.name}</div>
+      <div style="font-size:17px;font-weight:700">${escapeHtml(emp.name)}</div>
       <button onclick="this.closest('[style*=fixed]').remove()" style="background:var(--surface2);border:1px solid var(--border);color:var(--text);width:32px;height:32px;border-radius:50%;font-size:18px;cursor:pointer">×</button>
     </div>
     <div style="margin-bottom:14px">
@@ -46635,12 +46636,12 @@ function renderInbox() {
     return `<div class="msg-thread-card${thread.unread > 0 ? ' unread' : ''}" onclick="openConversation(${i})">
       <div class="msg-thread-top">
         <div>
-          <span class="msg-thread-name">${displayName}${clientBadge}</span>
+          <span class="msg-thread-name">${escapeHtml(displayName)}${clientBadge}</span>
           ${thread.unread > 0 ? `<span class="unread-badge">${thread.unread}</span>` : ''}
         </div>
-        <span class="msg-thread-time">${timeStr}</span>
+        <span class="msg-thread-time">${escapeHtml(timeStr)}</span>
       </div>
-      <div class="msg-thread-preview">${preview.substring(0,60)}</div>
+      <div class="msg-thread-preview">${escapeHtml(String(preview).substring(0,60))}</div>
     </div>`;
   }).join('');
 }
@@ -46878,8 +46879,8 @@ async function openConversation(idx) {
     const body = msg.subject || msg.body || '(no content)';
     const time = formatMsgTime(msg.creationTime);
     return `<div class="conv-bubble-wrap ${isMine?'mine':'theirs'}">
-      <div class="conv-bubble ${isMine?'mine':'theirs'}">${body}</div>
-      <div class="conv-bubble-time">${time}</div>
+      <div class="conv-bubble ${isMine?'mine':'theirs'}">${escapeHtml(body)}</div>
+      <div class="conv-bubble-time">${escapeHtml(time)}</div>
     </div>`;
   }).join('');
   
@@ -47096,12 +47097,14 @@ async function _loadTenantPhoneNumbers() {
     if (!sb || !bid) return [];
     var out = [];
     var seen = {};
-    // Source A: the active outbound integration's phone (read via
-    // SECURITY DEFINER RPC so owners aren't required for sender-list).
-    var ai = await sb.rpc('get_active_phone_integration', { p_business_id: bid, p_provider: 'ringcentral' });
+    // Source A: the active outbound integration's phone, read via the
+    // credential-free SECURITY DEFINER RPC get_phone_provider_summary
+    // (mig 064). get_active_phone_integration returns RC credentials
+    // and is service_role-only since mig 127 -- never call it here.
+    var ai = await sb.rpc('get_phone_provider_summary', { p_business_id: bid });
     if (ai && ai.data) {
       (ai.data || []).forEach(function(r){
-        if (r && r.phone_number_e164 && !seen[r.phone_number_e164]) {
+        if (r && r.provider === 'ringcentral' && r.phone_number_e164 && !seen[r.phone_number_e164]) {
           seen[r.phone_number_e164] = 1;
           out.push({ value: r.phone_number_e164, label: _fmtUsPhone(r.phone_number_e164), is_default: true });
         }
@@ -48624,6 +48627,13 @@ function closeStaffSheet() {
   document.getElementById('staff-sheet').style.display = 'none';
 }
 
+// Security: data-* variant so employee-controlled names never get
+// interpolated into a JS string inside an onclick attribute.
+function printHandbookFromEl(el) {
+  if (!el || !el.dataset) return;
+  printHandbook(el.dataset.sigName || '', el.dataset.sigDate || '', el.dataset.empName || '');
+}
+
 function printHandbook(sigName, sigDate, empName) {
   // Show handbook in a full-screen modal for reading/sharing
   let modal = document.getElementById('handbook-print-modal');
@@ -48664,9 +48674,9 @@ function printHandbook(sigName, sigDate, empName) {
     printContent +
     '<div style="margin-top:40px;border-top:2px solid #111;padding-top:20px">' +
     '<div style="font-size:15px;font-weight:bold;margin-bottom:12px">✓ Employee Acknowledgment</div>' +
-    '<p style="font-size:14px"><b>Employee:</b> ' + empName + '</p>' +
-    '<p style="font-size:14px"><b>Signed as:</b> ' + sigName + '</p>' +
-    '<p style="font-size:14px"><b>Date:</b> ' + sigDate + '</p>' +
+    '<p style="font-size:14px"><b>Employee:</b> ' + escapeHtml(empName) + '</p>' +
+    '<p style="font-size:14px"><b>Signed as:</b> ' + escapeHtml(sigName) + '</p>' +
+    '<p style="font-size:14px"><b>Date:</b> ' + escapeHtml(sigDate) + '</p>' +
     '<p style="font-size:12px;color:#555;margin-top:12px">By signing, the employee confirmed reading and agreeing to the ' + ((window.PentaTenant && window.PentaTenant.legalName && window.PentaTenant.legalName()) || 'company') + ' Employee Handbook.</p>' +
     '</div>' +
     '<div style="margin-top:24px;background:#f0f0f0;border-radius:10px;padding:14px;font-size:13px;color:#444;text-align:center">' +
@@ -49502,7 +49512,7 @@ function renderStaffList() {
       return `<div style="background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--red);border-radius:var(--radius);padding:14px;margin-bottom:8px;display:flex;align-items:center;gap:12px;opacity:0.6">
         <div style="width:10px;height:10px;border-radius:50%;background:var(--red);flex-shrink:0"></div>
         <div style="flex:1;min-width:0">
-          <div style="font-size:15px;font-weight:600">${emp.name}</div>
+          <div style="font-size:15px;font-weight:600">${escapeHtml(emp.name)}</div>
           <div style="font-size:12px;color:var(--muted);margin-top:2px">${_terminationReasonLabel(emp.termination_reason)} · ${emp.terminated_at||''} · ${emp.eligible_for_rehire===false?'✗ No rehire':'✓ Rehire OK'}</div>
         </div>
         <button onclick="rehireEmployeeWithConfirm(${i},'staff')" style="background:rgba(52,211,153,0.18);border:1px solid rgba(52,211,153,0.45);color:#34d399;font-family:'DM Sans',sans-serif;font-size:12px;padding:6px 12px;border-radius:20px;cursor:pointer">Rehire</button>
@@ -49520,12 +49530,12 @@ function renderStaffList() {
     const _phoneHtml = !emp.phone
       ? '<span style="color:var(--red)">⚠ No phone on file</span>'
       : _phoneShared
-        ? `<span style="color:var(--red)" title="Shared with another active employee">⚠ ${emp.phone} (shared)</span>`
-        : `<span>${emp.phone}</span>`;
+        ? `<span style="color:var(--red)" title="Shared with another active employee">⚠ ${escapeHtml(emp.phone)} (shared)</span>`
+        : `<span>${escapeHtml(emp.phone)}</span>`;
     return `<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:8px;display:flex;align-items:center;gap:12px;${emp.status==='inactive'?'opacity:0.5':''}">
       <div style="width:10px;height:10px;border-radius:50%;background:${color};flex-shrink:0"></div>
       <div style="flex:1;min-width:0">
-        <div style="font-size:15px;font-weight:600">${emp.name}${_leaderStar}</div>
+        <div style="font-size:15px;font-weight:600">${escapeHtml(emp.name)}${_leaderStar}</div>
         <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;margin-top:2px">
           <span style="color:${color};font-weight:600">${_teamName}</span>
           ${((typeof _pentaCan !== 'function') || _pentaCan('see_payroll')) ? ((typeof isSalariedAdmin === 'function' && isSalariedAdmin(emp)) ? '<span style="color:#fbbf24;font-weight:700">Salaried</span>' : (emp.payRate ? `<span style="color:var(--green)">$${parseFloat(emp.payRate).toFixed(2)}/hr</span>` : '')) : ''}
@@ -50165,12 +50175,12 @@ function renderStaffView() {
     _showFixLogin = (_curRole === 'owner' || _curRole === 'admin') && !!emp.auth_user_id && emp.status !== 'terminated';
   } catch (e) { _showFixLogin = false; }
 
-  const row = (label, val) => val ? `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span style="font-size:13px;color:var(--muted)">${label}</span><span style="font-size:13px;font-weight:500;text-align:right;max-width:60%">${val}</span></div>` : '';
+  const row = (label, val) => val ? `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span style="font-size:13px;color:var(--muted)">${label}</span><span style="font-size:13px;font-weight:500;text-align:right;max-width:60%">${escapeHtml(val)}</span></div>` : '';
   // Phase 6.3a Fix 18: rowAlways for sections that should always render every
   // field, with — placeholder when the value is empty. Used by Experience &
   // Availability so the section structure stays consistent regardless of which
   // sub-fields the manager filled in.
-  const rowAlways = (label, val) => `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span style="font-size:13px;color:var(--muted)">${label}</span><span style="font-size:13px;font-weight:500;text-align:right;max-width:60%">${val || '—'}</span></div>`;
+  const rowAlways = (label, val) => `<div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span style="font-size:13px;color:var(--muted)">${label}</span><span style="font-size:13px;font-weight:500;text-align:right;max-width:60%">${val ? escapeHtml(val) : '—'}</span></div>`;
 
   const section = (title, rows) => `
     <div style="background:var(--surface2);border-radius:12px;padding:14px;margin-bottom:12px">
@@ -50184,17 +50194,17 @@ function renderStaffView() {
   el.innerHTML = `
     <div style="display:flex;align-items:center;gap:12px;margin-bottom:16px">
       ${emp.photoUrl || emp.photo_url
-        ? `<img src="${emp.photoUrl || emp.photo_url}" alt="" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid ${teamColor}">`
-        : `<div style="width:52px;height:52px;border-radius:50%;background:${teamColor}22;border:2px solid ${teamColor};display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:${teamColor}">${(emp.name||'?')[0]}</div>`}
+        ? `<img src="${escapeHtml(emp.photoUrl || emp.photo_url)}" alt="" style="width:52px;height:52px;border-radius:50%;object-fit:cover;border:2px solid ${teamColor}">`
+        : `<div style="width:52px;height:52px;border-radius:50%;background:${teamColor}22;border:2px solid ${teamColor};display:flex;align-items:center;justify-content:center;font-size:20px;font-weight:700;color:${teamColor}">${escapeHtml((emp.name||'?')[0])}</div>`}
       <div>
-        <div style="font-size:18px;font-weight:700">${emp.name}</div>
+        <div style="font-size:18px;font-weight:700">${escapeHtml(emp.name)}</div>
         <div style="display:flex;gap:6px;margin-top:4px">
-          <span style="font-size:12px;font-weight:600;padding:2px 10px;border-radius:20px;background:${teamColor}22;color:${teamColor}">${emp.team||'—'}</span>
-          <span style="font-size:12px;font-weight:600;padding:2px 10px;border-radius:20px;background:${statusColor}22;color:${statusColor}">${emp.status||'active'}</span>
+          <span style="font-size:12px;font-weight:600;padding:2px 10px;border-radius:20px;background:${teamColor}22;color:${teamColor}">${escapeHtml(emp.team||'—')}</span>
+          <span style="font-size:12px;font-weight:600;padding:2px 10px;border-radius:20px;background:${statusColor}22;color:${statusColor}">${escapeHtml(emp.status||'active')}</span>
         </div>
       </div>
       <div style="margin-left:auto;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end">
-        <button onclick="openContentViewAsEmployee('${emp.id||emp.name}', '${(emp.name||'').replace(/'/g,'&#39;')}')" style="background:linear-gradient(135deg,#6c8fff,#a78bfa);border:none;color:#fff;font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;padding:7px 12px;border-radius:20px;cursor:pointer;white-space:nowrap">📸 Share</button>
+        <button data-emp-id="${escapeHtml(emp.id||emp.name)}" data-emp-name="${escapeHtml(emp.name||'')}" onclick="openContentViewAsEmployee(this.dataset.empId, this.dataset.empName)" style="background:linear-gradient(135deg,#6c8fff,#a78bfa);border:none;color:#fff;font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;padding:7px 12px;border-radius:20px;cursor:pointer;white-space:nowrap">📸 Share</button>
         ${(emp.status === 'active' && (typeof isPermitted !== 'function' || isPermitted('manager','preview_as_employee'))) ? `<button class="penta-staff-preview-btn" title="Preview as this employee" onclick="try{sessionStorage.setItem('penta_preview_return_to_staff','1');}catch(e){} pentaEnterEmployeePreview(getStaffList()[${idx}])">👁️ Preview</button>` : ''}
         <button onclick="showStaffTab('edit')" style="background:var(--accent);border:none;color:#fff;font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;padding:7px 14px;border-radius:20px;cursor:pointer">✏ Edit</button>
       </div>
@@ -50205,7 +50215,7 @@ function renderStaffView() {
       <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--red);margin-bottom:8px">Termination Details</div>
       ${row('Termination date', _pentaFormatDateOnly(emp.terminated_at))}
       ${row('Reason', _terminationReasonLabel(emp.termination_reason))}
-      ${emp.termination_notes ? `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div style="font-size:13px;color:var(--muted);margin-bottom:4px">Notes</div><div style="font-size:13px;color:var(--text);line-height:1.5">${emp.termination_notes}</div></div>` : ''}
+      ${emp.termination_notes ? `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div style="font-size:13px;color:var(--muted);margin-bottom:4px">Notes</div><div style="font-size:13px;color:var(--text);line-height:1.5">${escapeHtml(emp.termination_notes)}</div></div>` : ''}
       <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span style="font-size:13px;color:var(--muted)">Terminated by</span><span id="staff-view-terminated-by" style="font-size:13px;font-weight:500">${emp.terminated_by ? 'Loading…' : '—'}</span></div>
       <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span style="font-size:13px;color:var(--muted)">Eligible for rehire</span><span style="font-size:13px;font-weight:600;color:${emp.eligible_for_rehire===false?'var(--red)':'var(--green)'}">${emp.eligible_for_rehire===false?'✗ No':'✓ Yes'}</span></div>
       <div style="display:flex;justify-content:space-between;padding:8px 0 0"><span style="font-size:13px;color:var(--muted)">Terminated on</span><span id="staff-view-terminated-timestamp" style="font-size:13px;font-weight:500">Loading…</span></div>
@@ -50248,42 +50258,42 @@ function renderStaffView() {
     ${emp.docPhotos && Object.keys(emp.docPhotos).length > 0 ? section('Identity Documents', [
       '<div style="display:grid;grid-template-columns:1fr 1fr;gap:8px">' +
       Object.entries(emp.docPhotos).map(([label,src]) =>
-        `<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px">${label}</div><img src="${src}" style="width:100%;height:80px;object-fit:cover;border-radius:6px;border:1px solid var(--border)"></div>`
+        `<div><div style="font-size:11px;color:var(--muted);margin-bottom:3px">${escapeHtml(label)}</div><img src="${escapeHtml(src)}" style="width:100%;height:80px;object-fit:cover;border-radius:6px;border:1px solid var(--border)"></div>`
       ).join('') + '</div>'
     ]) : ''}
 
-    ${(emp.manager_notes || emp.notes) ? section('Internal Notes', [`<div style="font-size:13px;color:var(--text);line-height:1.5">${emp.manager_notes || emp.notes}</div>`]) : ''}
+    ${(emp.manager_notes || emp.notes) ? section('Internal Notes', [`<div style="font-size:13px;color:var(--text);line-height:1.5">${escapeHtml(emp.manager_notes || emp.notes)}</div>`]) : ''}
 
     ${_hasSig ? `<div style="background:rgba(52,211,153,0.08);border:1px solid rgba(52,211,153,0.2);border-radius:10px;padding:12px;margin-bottom:12px">
       <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:2px">
         <div style="font-size:11px;color:var(--green);font-weight:700">✓ Handbook Signed</div>
-        <button onclick="printHandbook('${_sigName}','${_sigDate}','${emp.name}')" style="background:var(--accent);border:none;color:#fff;font-family:'DM Sans',sans-serif;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;cursor:pointer">🖨 Print</button>
+        <button data-sig-name="${escapeHtml(_sigName)}" data-sig-date="${escapeHtml(_sigDate)}" data-emp-name="${escapeHtml(emp.name)}" onclick="printHandbookFromEl(this)" style="background:var(--accent);border:none;color:#fff;font-family:'DM Sans',sans-serif;font-size:11px;font-weight:600;padding:4px 10px;border-radius:20px;cursor:pointer">🖨 Print</button>
       </div>
-      <div style="font-size:13px">${_sigName} · ${_sigDate}</div>
+      <div style="font-size:13px">${escapeHtml(_sigName)} · ${escapeHtml(_sigDate)}</div>
     </div>` : '<div style="background:var(--surface2);border-radius:10px;padding:12px;margin-bottom:12px;font-size:13px;color:var(--muted)">📖 Handbook not yet signed</div>'}
 
     ${section('Penta Login', [
-      `<div data-invite-chip data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--surface);border:1px solid var(--border);border-radius:20px;font-size:13px;margin-bottom:12px">…</div>`,
+      `<div data-invite-chip data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="display:inline-flex;align-items:center;padding:6px 12px;background:var(--surface);border:1px solid var(--border);border-radius:20px;font-size:13px;margin-bottom:12px">…</div>`,
       `<div style="display:flex;gap:8px;margin-top:6px">
-        <button type="button" data-permission="send_employee_invites" data-permission-role="manager" data-action="send-invite" data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="flex:1;padding:10px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer">Send Invite</button>
-        <button type="button" data-permission="set_employee_password" data-permission-role="manager" data-action="set-temp-pw" data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="flex:1;padding:10px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;cursor:pointer">Set Temp Password</button>
+        <button type="button" data-permission="send_employee_invites" data-permission-role="manager" data-action="send-invite" data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="flex:1;padding:10px;background:var(--accent);color:#fff;border:none;border-radius:10px;font-size:13px;font-weight:600;cursor:pointer">Send Invite</button>
+        <button type="button" data-permission="set_employee_password" data-permission-role="manager" data-action="set-temp-pw" data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="flex:1;padding:10px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;cursor:pointer">Set Temp Password</button>
       </div>`,
-      `<div id="invite-send-result" data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="font-size:12px;margin-top:8px;min-height:18px"></div>`,
+      `<div id="invite-send-result" data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="font-size:12px;margin-top:8px;min-height:18px"></div>`,
       _showFixLogin
         ? `<div style="margin-top:10px;padding-top:10px;border-top:1px solid var(--border)">
-            <button type="button" id="fix-login-btn" data-action="fix-login" data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="width:100%;padding:10px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;cursor:pointer">Fix login</button>
-            <div id="fix-login-panel" data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="font-size:12px;margin-top:8px;display:none"></div>
+            <button type="button" id="fix-login-btn" data-action="fix-login" data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="width:100%;padding:10px;background:var(--surface);color:var(--text);border:1px solid var(--border);border-radius:10px;font-size:13px;font-weight:600;cursor:pointer">Fix login</button>
+            <div id="fix-login-panel" data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="font-size:12px;margin-top:8px;display:none"></div>
           </div>`
         : ''
     ])}
 
     ${section('Manager Access', [
-      `<div data-mgr-access-status data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="font-size:13px;color:var(--muted);margin-bottom:10px">Loading…</div>`,
-      `<label data-mgr-access-toggle-wrap data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="display:none;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0">
+      `<div data-mgr-access-status data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="font-size:13px;color:var(--muted);margin-bottom:10px">Loading…</div>`,
+      `<label data-mgr-access-toggle-wrap data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="display:none;align-items:center;justify-content:space-between;cursor:pointer;padding:8px 0">
         <span style="font-size:13px;font-weight:600">Give manager access</span>
-        <input type="checkbox" data-mgr-access-toggle data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="width:20px;height:20px;accent-color:var(--accent)">
+        <input type="checkbox" data-mgr-access-toggle data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="width:20px;height:20px;accent-color:var(--accent)">
       </label>`,
-      `<div data-mgr-access-permlink data-roster-id="${emp.legacy_roster_id||emp.id||emp.name}" style="margin-top:6px;font-size:12px;color:var(--muted);display:none">Full access by default — per-permission toggles are coming in the next update.</div>`
+      `<div data-mgr-access-permlink data-roster-id="${escapeHtml(emp.legacy_roster_id||emp.id||emp.name)}" style="margin-top:6px;font-size:12px;color:var(--muted);display:none">Full access by default — per-permission toggles are coming in the next update.</div>`
     ])}
 
     <!-- v11.0.25: Recent Forms preview — last 5 forms with status pills.
@@ -56689,7 +56699,7 @@ function renderStaffSubview() {
       return `<div style="background:var(--surface);border:1px solid var(--border);border-left:3px solid var(--red);border-radius:var(--radius);padding:14px;margin-bottom:8px;display:flex;align-items:center;gap:12px;opacity:0.6">
         <div style="width:10px;height:10px;border-radius:50%;background:var(--red);flex-shrink:0"></div>
         <div style="flex:1;min-width:0">
-          <div style="font-size:15px;font-weight:600">${emp.name}</div>
+          <div style="font-size:15px;font-weight:600">${escapeHtml(emp.name)}</div>
           <div style="font-size:12px;color:var(--muted);margin-top:2px">${_terminationReasonLabel(emp.termination_reason)} · ${emp.terminated_at||''} · ${emp.eligible_for_rehire===false?'✗ No rehire':'✓ Rehire OK'}</div>
         </div>
         <button onclick="rehireEmployeeWithConfirm(${i},'staff')" style="background:rgba(52,211,153,0.18);border:1px solid rgba(52,211,153,0.45);color:#34d399;font-family:'DM Sans',sans-serif;font-size:12px;padding:6px 12px;border-radius:20px;cursor:pointer">Rehire</button>
@@ -56703,7 +56713,7 @@ function renderStaffSubview() {
     return `<div style="background:var(--surface);border:1px solid var(--border);border-radius:var(--radius);padding:14px;margin-bottom:8px;display:flex;align-items:center;gap:12px;${emp.status==='inactive'?'opacity:0.5':''}">
       <div style="width:10px;height:10px;border-radius:50%;background:${color};flex-shrink:0"></div>
       <div style="flex:1;min-width:0">
-        <div style="font-size:15px;font-weight:600">${emp.name}${_leaderStar}</div>
+        <div style="font-size:15px;font-weight:600">${escapeHtml(emp.name)}${_leaderStar}</div>
         <div style="font-size:12px;color:var(--muted);display:flex;flex-wrap:wrap;gap:8px;margin-top:2px">
           <span style="color:${color};font-weight:600">${_teamName}</span>
           ${((typeof _pentaCan !== 'function') || _pentaCan('see_payroll')) ? ((typeof isSalariedAdmin === 'function' && isSalariedAdmin(emp)) ? '<span style="color:#fbbf24;font-weight:700">Salaried</span>' : (emp.payRate ? `<span style="color:var(--green)">$${parseFloat(emp.payRate).toFixed(2)}/hr</span>` : '')) : ''}
