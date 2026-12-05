@@ -1,4 +1,4 @@
-// Migration 127_security_hardening.sql -- static + functional tests.
+// Migration 134_security_hardening.sql -- static + functional tests.
 //
 // Part A (always runs): static assertions on the migration SQL and on
 // index.html's _loadTenantPhoneNumbers (no browser call to the
@@ -9,12 +9,12 @@
 // up a throwaway cluster, builds a minimal stub of the Supabase schema
 // (roles anon / authenticated / service_role, auth.uid() from the
 // request.jwt.claim.sub GUC like Supabase, Supabase's default
-// "EXECUTE to anon+authenticated" on functions) plus the pre-127
+// "EXECUTE to anon+authenticated" on functions) plus the pre-134
 // policies, applies the REAL migration twice, then exercises every
 // guard as the non-superuser `authenticated` role so RLS is enforced.
 // If no binary is found, Part B is skipped (reported, not failed).
 //
-// Run with: node tests/security-hardening-127.pg.test.js
+// Run with: node tests/security-hardening-134.pg.test.js
 
 const { execSync, spawnSync } = require('child_process');
 const fs = require('fs');
@@ -22,7 +22,7 @@ const os = require('os');
 const path = require('path');
 
 const ROOT = path.join(__dirname, '..');
-const MIG = path.join(ROOT, 'migrations', '127_security_hardening.sql');
+const MIG = path.join(ROOT, 'migrations', '134_security_hardening.sql');
 
 let pass = 0, fail = 0;
 function check(label, actual, expected) {
@@ -180,7 +180,7 @@ create policy job_applications_public_insert on public.job_applications for inse
   with check (business_id is not null and exists (select 1 from public.businesses b where b.id = business_id));
 revoke insert on public.job_applications from anon;
 
--- Service-role-only function stubs, "protected" the pre-127 way (FROM PUBLIC only).
+-- Service-role-only function stubs, "protected" the pre-134 way (FROM PUBLIC only).
 create function public.get_active_phone_integration(p_business_id uuid, p_provider text default 'ringcentral')
   returns table (phone_number_e164 text, credentials jsonb, status text) language sql security definer as $$ select '+1'::text, '{"client_secret":"x"}'::jsonb, 'active'::text $$;
 revoke all on function public.get_active_phone_integration(uuid, text) from public;
@@ -222,7 +222,7 @@ const PLAIN_AUTH = 'a0000000-0000-0000-0000-0000000000ff';
     const stubFile = path.join(os.tmpdir(), '_sec127_stub.sql');
     fs.writeFileSync(stubFile, STUB);
     psqlFile(stubFile);
-    check('pre-127: authenticated CAN execute get_geotab_session (Supabase default grant survives REVOKE FROM PUBLIC)',
+    check('pre-134: authenticated CAN execute get_geotab_session (Supabase default grant survives REVOKE FROM PUBLIC)',
       psql(`select has_function_privilege('authenticated','public.get_geotab_session(uuid)','execute')`), 't');
 
     psql(`

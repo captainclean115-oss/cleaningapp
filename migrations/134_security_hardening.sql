@@ -1,4 +1,4 @@
--- 127 -- Security hardening (multi-tenant isolation + privilege escalation).
+-- 134 -- Security hardening (multi-tenant isolation + privilege escalation).
 --
 -- Why: a security review confirmed several paths where a signed-in user
 -- (role `authenticated`) -- or in one case an anonymous caller -- could
@@ -213,7 +213,7 @@ BEGIN
   LOOP
     EXECUTE format('REVOKE ALL ON FUNCTION %s FROM PUBLIC, anon, authenticated', r.sig);
     EXECUTE format('GRANT EXECUTE ON FUNCTION %s TO service_role', r.sig);
-    RAISE NOTICE '[127] service_role-only: %', r.sig;
+    RAISE NOTICE '[134] service_role-only: %', r.sig;
   END LOOP;
 END $$;
 
@@ -251,7 +251,7 @@ BEGIN
     RAISE EXCEPTION 'Not authorized to delete this employee';
   END IF;
 
-  -- mig 127: make sure the linked login really is this employee's own,
+  -- mig 134: make sure the linked login really is this employee's own,
   -- in this business, before deleting it. Checked BEFORE any delete so a
   -- refusal leaves everything untouched.
   IF v_auth_user_id IS NOT NULL THEN
@@ -691,7 +691,7 @@ WITH CHECK (
 
 COMMIT;
 
--- ROLLBACK (manual; restores the pre-127 behavior -- NOT recommended):
+-- ROLLBACK (manual; restores the pre-134 behavior -- NOT recommended):
 --   GRANT EXECUTE ON FUNCTION public.get_active_phone_integration(uuid, text) TO authenticated;
 --   DROP TRIGGER IF EXISTS employees_guard_auth_user_id ON public.employees;
 --   DROP TRIGGER IF EXISTS users_guard_privileged_columns ON public.users;
