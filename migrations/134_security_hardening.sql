@@ -412,6 +412,24 @@ CREATE TRIGGER users_guard_privileged_columns
   BEFORE INSERT OR UPDATE ON public.users
   FOR EACH ROW EXECUTE FUNCTION public.users_guard_privileged_columns();
 
+-- users DELETE: the live policy (verified 2026-12-05) was
+-- `USING auth_belongs_to_business(business_id)`, so any member --
+-- employees included -- could delete any login row in their business,
+-- the owner's too. The browser never deletes users rows directly
+-- (delete_employee_with_auth is SECURITY DEFINER and bypasses RLS), so
+-- narrow direct deletes to owner/admin, never their own row, and only
+-- an owner may remove an owner/admin row.
+DROP POLICY IF EXISTS users_delete ON public.users;
+CREATE POLICY users_delete ON public.users FOR DELETE
+USING (
+  auth_belongs_to_business(business_id)
+  AND public._sec_caller_role_in(business_id) IN ('owner', 'admin')
+  AND id IS DISTINCT FROM auth.uid()
+  AND auth_user_id IS DISTINCT FROM auth.uid()
+  AND (role::text NOT IN ('owner', 'admin', 'franchisor_admin')
+       OR public._sec_caller_role_in(business_id) = 'owner')
+);
+
 -- ═══════════════════════════════════════════════════════════════════════
 -- 6. time_entries -- employees: open shift only
 -- ═══════════════════════════════════════════════════════════════════════

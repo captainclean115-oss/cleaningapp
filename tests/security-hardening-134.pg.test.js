@@ -135,6 +135,8 @@ create policy users_select on public.users for select using (auth_belongs_to_bus
 -- Worst case for the unversioned users policies: any member may update any row in the tenant.
 create policy users_update on public.users for update using (auth_belongs_to_business(business_id));
 create policy users_insert on public.users for insert with check (auth_belongs_to_business(business_id));
+-- Live policy as found 2026-12-05: any member may delete any row in the tenant.
+create policy users_delete on public.users for delete using (auth_belongs_to_business(business_id));
 alter table public.employees enable row level security;
 create policy employees_select on public.employees for select using (auth_belongs_to_business(business_id) and (
   exists (select 1 from public.users u where u.id = auth.uid() and u.role in ('owner','admin','manager')) or auth_user_id = auth.uid()));
@@ -294,6 +296,20 @@ const PLAIN_AUTH = 'a0000000-0000-0000-0000-0000000000ff';
     check('employee cannot insert users rows', ok(as(EMP, `insert into public.users (id,business_id,role,email) values (gen_random_uuid(),'${BIZ}','employee','e@y')`)), false);
     check('service_role can do anything (accept-invite / set-employee-password)', ok(as('', `update public.users set role='owner' where id='${EMP2}'`, 'service_role')), true);
     psql(`update public.users set role='employee', manager_permissions='{}' where id='${EMP2}'`);
+    const userCount = (id) => psql(`select count(*) from public.users where id='${id}'`);
+    as(EMP, `delete from public.users where id='${OWNER}'`);
+    check('employee cannot delete the owner users row', userCount(OWNER), '1');
+    as(EMP, `delete from public.users where id='${EMP2}'`);
+    check('employee cannot delete a coworker users row', userCount(EMP2), '1');
+    as(MGR, `delete from public.users where id='${EMP2}'`);
+    check('manager cannot delete users rows directly', userCount(EMP2), '1');
+    as(ADMIN, `delete from public.users where id='${OWNER}'`);
+    check('admin cannot delete the owner users row', userCount(OWNER), '1');
+    as(OWNER, `delete from public.users where id='${OWNER}'`);
+    check('owner cannot delete own users row', userCount(OWNER), '1');
+    psql(`insert into public.users (id, business_id, role) values ('00000000-0000-0000-0000-00000000d1e7','${BIZ}','employee')`);
+    as(OWNER, `delete from public.users where id='00000000-0000-0000-0000-00000000d1e7'`);
+    check('owner CAN delete an employee users row', userCount('00000000-0000-0000-0000-00000000d1e7'), '0');
 
     console.log('\n-- 6. time_entries --');
     check('employee can clock in (default clock_in_at)', ok(as(EMP, `insert into public.time_entries (business_id, employee_id, clock_in_lat) values ('${BIZ}','${E_EMP}',1)`)), true);
