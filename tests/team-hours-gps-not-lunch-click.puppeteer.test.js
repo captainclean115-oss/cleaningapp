@@ -127,6 +127,10 @@ const FIXTURE_HTML = `<!DOCTYPE html>
     function getUnifiedRoster() { return ROSTER.slice(); }
     function getEmployeeTeam(id) { var e = ROSTER.find(function(r) { return r.id === id; }); return e ? e.defaultTeam : null; }
     function getRosterTermData() { return {}; }
+    // No saved hour overrides for this day, so _teamHoursOverridePrefill
+    // returns 'none' and the modal falls back to the GPS prefill this
+    // test exercises.
+    function getEmpHours() { return null; }
     function getEmployeeDayOffInfo() { return null; }
     var DAY_OFF_CATEGORY_LABELS = {};
     function _adminEsc(s) { return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;'); }
