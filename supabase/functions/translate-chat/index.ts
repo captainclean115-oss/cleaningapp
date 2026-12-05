@@ -18,6 +18,7 @@ import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY")!;
+const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const ANTHROPIC_API_KEY = Deno.env.get("ANTHROPIC_API_KEY")!;
 
 const corsHeaders = {
@@ -32,6 +33,12 @@ function json(status: number, body: unknown) {
     headers: { ...corsHeaders, "Content-Type": "application/json" },
   });
 }
+
+// Abuse limits: chat messages are short; 4000 chars is far above any real
+// message. 300 translations/hour/user (atomic check_rate_limit, mig 061).
+const MAX_TEXT_CHARS = 4000;
+const RATE_LIMIT_PER_HOUR = 300;
+const LANG_CODE_RE = /^[a-z]{2,3}$/;
 
 const LANG_NAMES: Record<string, string> = {
   en: "English",
@@ -53,6 +60,30 @@ serve(async (req) => {
   });
   const { data: callerData, error: callerErr } = await callerClient.auth.getUser();
   if (callerErr || !callerData.user) return json(401, { error: "Invalid JWT" });
+  const callerId = callerData.user.id;
+
+  // Caller must belong to a business (public.users row), not just hold
+  // any valid Supabase JWT.
+  const admin = createClient(SUPABASE_URL, SERVICE_KEY, {
+    auth: { persistSession: false, autoRefreshToken: false },
+  });
+  const { data: userRow, error: userErr } = await admin
+    .from("users").select("business_id").eq("id", callerId).maybeSingle();
+  if (userErr) {
+    console.error("[translate-chat] users lookup failed:", userErr.message);
+    return json(500, { error: "Could not verify caller" });
+  }
+  if (!userRow?.business_id) return json(403, { error: "No tenant for caller" });
+
+  // Rate limit -- fails CLOSED (spends the business's Anthropic key).
+  const { data: rateOk, error: rateErr } = await admin.rpc("check_rate_limit", {
+    p_key: `translate-chat:${callerId}`, p_max_calls: RATE_LIMIT_PER_HOUR, p_window_seconds: 3600,
+  });
+  if (rateErr) {
+    console.error("[translate-chat] rate limit RPC failed:", rateErr.message);
+    return json(503, { error: "Rate limiter unavailable, try again shortly" });
+  }
+  if (rateOk !== true) return json(429, { error: "rate_limit_exceeded" });
 
   // Parse payload.
   let body: { text?: string; fromLang?: string; toLang?: string };
@@ -65,6 +96,10 @@ serve(async (req) => {
   const fromLang = (body.fromLang || "en").toString();
   const toLang = (body.toLang || "en").toString();
   if (!text) return json(400, { error: "Missing text" });
+  if (text.length > MAX_TEXT_CHARS) return json(413, { error: "Text too long" });
+  if (!LANG_CODE_RE.test(fromLang) || !LANG_CODE_RE.test(toLang)) {
+    return json(400, { error: "Invalid language code" });
+  }
 
   // Same-language shortcut.
   if (fromLang === toLang) return json(200, { translated: text });
@@ -92,13 +127,15 @@ serve(async (req) => {
     });
     if (!resp.ok) {
       const errText = await resp.text();
-      return json(502, { error: "Anthropic API error", status: resp.status, detail: errText });
+      console.error(`[translate-chat] Anthropic ${resp.status}:`, errText.slice(0, 300));
+      return json(502, { error: "Anthropic API error", status: resp.status });
     }
     const data = await resp.json();
     const translated = (data?.content?.[0]?.text || "").trim();
     if (!translated) return json(502, { error: "Anthropic returned empty translation" });
     return json(200, { translated });
   } catch (e) {
-    return json(500, { error: "Translation call failed", detail: (e as Error).message });
+    console.error("[translate-chat] upstream fetch threw:", (e as Error).message);
+    return json(500, { error: "Translation call failed" });
   }
 });

@@ -17,6 +17,11 @@ const path = require('path');
 
 const INDEX_HTML = path.join(__dirname, '..', 'index.html');
 const src = fs.readFileSync(INDEX_HTML, 'utf8');
+// Security hardening: render paths now call the global escapeHtml()
+// helper; load the real one from index.html into test sandboxes.
+const _escapeHtmlSrc = (src.match(/^function escapeHtml\(s\) \{[^\n]*\}$/m) || [])[0];
+const escapeHtml = new Function(_escapeHtmlSrc + '\nreturn escapeHtml;')();
+
 
 function extract(startMarker, endMarker, label) {
   const s = src.indexOf(startMarker);
@@ -55,6 +60,7 @@ function buildSandbox(opts) {
 
   const sandbox = {
     console,
+    escapeHtml,
     document: { getElementById: function (id) { return els[id] || null; } },
     window: {
       PentaEmployees: { listSync: function () { return roster; }, isReady: function () { return true; } },

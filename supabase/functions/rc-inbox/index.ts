@@ -95,6 +95,20 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey, x-client-info",
 };
 
+// Constant-time string compare for secrets (service key). Compares every
+// byte of the longer input so the time taken doesn't reveal how long a
+// matching prefix was.
+function timingSafeEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
+}
+
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), {
     status,
@@ -225,7 +239,7 @@ serve(async (req) => {
   //
   // A business-scoped limit still applies in mode 2 so a runaway
   // scoring loop can't hammer RingCentral's API on the tenant's behalf.
-  const isServiceRole = jwt === SERVICE_KEY;
+  const isServiceRole = timingSafeEqual(jwt, SERVICE_KEY);
 
   let businessId: string | undefined;
   let rateKey:    string;
@@ -245,14 +259,22 @@ serve(async (req) => {
     const { data: callerData, error: callerErr } = await caller.auth.getUser(jwt);
     if (callerErr) {
       console.error("[auth] getUser failed:", callerErr.message, callerErr);
-      return json(401, { error: "Invalid JWT", detail: callerErr.message });
+      return json(401, { error: "Invalid JWT" });
     }
     if (!callerData.user) return json(401, { error: "Invalid JWT (no user)" });
     const callerAuthId = callerData.user.id;
 
-    const userRow = await admin.from("users").select("business_id").eq("id", callerAuthId).maybeSingle();
+    const userRow = await admin.from("users").select("business_id, role").eq("id", callerAuthId).maybeSingle();
     businessId = userRow.data?.business_id;
     if (!businessId) return json(403, { error: "No tenant for caller" });
+    // Security: the business SMS inbox is a manager-tier feature (Messages
+    // tab). Same role set as send-sms's isManagerTier; employees can't read
+    // (or mark read) the tenant's whole RingCentral message store.
+    const MANAGER_TIER_ROLES = new Set(["owner", "admin", "manager", "dispatcher"]);
+    const callerRole = userRow.data?.role;
+    if (typeof callerRole !== "string" || !MANAGER_TIER_ROLES.has(callerRole)) {
+      return json(403, { error: "Insufficient role" });
+    }
 
     rateKey   = `user:${callerAuthId}:rc-inbox`;
     rateLimit = 60;
@@ -357,7 +379,6 @@ serve(async (req) => {
     return json(401, {
       error: "RC token acquisition failed",
       hint:  "Have an owner/admin re-paste a fresh refresh_token or JWT credential in Settings → Phone & SMS.",
-      detail: msg,
     });
   }
 
@@ -389,7 +410,8 @@ serve(async (req) => {
         p_provider:    "ringcentral",
         p_error:       `RC message-store fetch threw: ${msg}`,
       });
-      return json(502, { error: "RC inbox fetch failed", detail: msg });
+      console.error("[rc-inbox] RC inbox fetch failed:", msg);
+      return json(502, { error: "RC inbox fetch failed" });
     }
 
     // 429 mid-pagination: return what we have + partial flag.
@@ -408,7 +430,7 @@ serve(async (req) => {
         p_provider:    "ringcentral",
         p_error:       `RC message-store ${pageResp.status}: ${detail.slice(0, 200)}`,
       });
-      return json(502, { error: "RC inbox fetch failed", status: pageResp.status, detail });
+      return json(502, { error: "RC inbox fetch failed", status: pageResp.status });
     }
 
     let pageData: Record<string, unknown>;
@@ -421,7 +443,8 @@ serve(async (req) => {
         p_provider:    "ringcentral",
         p_error:       `RC message-store JSON parse failed: ${msg}`,
       });
-      return json(502, { error: "RC inbox parse failed", detail: msg });
+      console.error("[rc-inbox] RC inbox parse failed:", msg);
+      return json(502, { error: "RC inbox parse failed" });
     }
 
     const records = Array.isArray(pageData.records) ? (pageData.records as Array<Record<string, unknown>>) : [];

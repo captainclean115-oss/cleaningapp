@@ -58,6 +58,34 @@ function normalizePhone(raw: string): string | null {
   return null; // not a valid 10-digit US number -- never attempt a lookup
 }
 
+// Security: resolve the auth identity from employees.auth_user_id (the
+// login actually linked to this employee), NOT from employees.email --
+// a manager can type any email onto an employee row, which would
+// otherwise let a phone number on that row act for (or send a recovery
+// link to) somebody else's account, e.g. the owner's. The linked
+// public.users row(s) must also be in the employee row's business and
+// carry an allowed role.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function resolveEmployeeAuthEmail(
+  admin: ReturnType<typeof createClient>,
+  emp: { auth_user_id?: unknown; business_id?: unknown },
+  allowedRoles: Set<string>,
+): Promise<string | null> {
+  const authUserId = String(emp.auth_user_id || "");
+  if (!UUID_RE.test(authUserId)) return null;
+  const { data: rows, error: rowsErr } = await admin
+    .from("users")
+    .select("id, business_id, role")
+    .or(`id.eq.${authUserId},auth_user_id.eq.${authUserId}`);
+  if (rowsErr || !rows || rows.length === 0) return null;
+  for (const r of rows as Array<{ business_id: string; role: string }>) {
+    if (r.business_id !== emp.business_id || !allowedRoles.has(r.role)) return null;
+  }
+  const { data: authData, error: authErr } = await admin.auth.admin.getUserById(authUserId);
+  if (authErr || !authData?.user?.email) return null;
+  return authData.user.email;
+}
+
 // ALWAYS the same message, whether the phone doesn't exist, the password
 // is wrong, or anything else fails -- never reveals which. Logging
 // (below) is for operator debugging only, never returned to the caller.
@@ -92,32 +120,32 @@ serve(async (req) => {
   // attempts per phone per 15 minutes. Keyed on the RAW input (not the
   // normalized form) when normalization failed, so repeated garbage
   // input still gets rate-limited instead of bypassing the check.
-  const lockoutKey = `login:phone:${normalized || rawPhone}`;
-  const lockoutCheck = await admin.rpc("rate_limit_check", {
-    p_key: lockoutKey, p_max: 5, p_window_seconds: 900,
+  const lockoutKey = `login:phone:${normalized || rawPhone.slice(0, 32)}`;
+  //
+  // Atomic check-and-increment (mig 061 check_rate_limit): every attempt
+  // counts, so N parallel guesses can't all slip past a read-only check
+  // before any of them increments.
+  const lockoutCheck = await admin.rpc("check_rate_limit", {
+    p_key: lockoutKey, p_max_calls: 5, p_window_seconds: 900,
   });
   if (lockoutCheck.error) {
-    console.error("[phone-login] rate_limit_check failed:", lockoutCheck.error);
+    console.error("[phone-login] check_rate_limit failed:", lockoutCheck.error);
     // Fail OPEN on a rate-limiter malfunction -- same convention as
-    // send-sms: a transient DB issue must not lock everyone out.
+    // send-sms: a transient DB issue must not lock everyone out. (Each
+    // attempt still needs the real password via signInWithPassword.)
   } else if (lockoutCheck.data === false) {
     return json(429, { error: LOCKOUT_MSG });
   }
 
-  async function fail(): Promise<Response> {
-    try {
-      await admin.rpc("rate_limit_increment", { p_key: lockoutKey, p_window_seconds: 900 });
-    } catch (e) {
-      console.error("[phone-login] rate_limit_increment failed (non-fatal):", e);
-    }
+  function fail(): Response {
     return json(401, { error: GENERIC_INVALID });
   }
 
-  if (!normalized) return await fail();
+  if (!normalized) return fail();
 
   const { data: matches, error: lookupErr } = await admin
     .from("employees")
-    .select("id, email, status")
+    .select("id, phone, business_id, status, auth_user_id")
     .eq("status", "active")
     .not("phone", "is", null);
   if (lookupErr) {
@@ -131,7 +159,7 @@ serve(async (req) => {
   // formats stored with varying punctuation, and this business has ~25
   // employees, not a volume where this matters.
   const candidates = (matches || []).filter((e) => normalizePhone(e.phone as unknown as string) === normalized);
-  if (!candidates.length) return await fail();
+  if (!candidates.length) return fail();
 
   // Try each matching employee's own email+password. A REGULAR
   // (anon-key) client call -- never a privileged bypass -- so this can
@@ -139,10 +167,18 @@ serve(async (req) => {
   const anonForLogin = createClient(SUPABASE_URL, ANON_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
+  // Roles allowed to sign in by phone: field staff. Owners/admins use the
+  // normal email+password login screen.
+  const PHONE_LOGIN_ROLES = new Set(["employee", "dispatcher", "manager"]);
+  const seen = new Set<string>();
   for (const emp of candidates) {
-    if (!emp.email) continue;
+    const authUserId = String(emp.auth_user_id || "");
+    if (!authUserId || seen.has(authUserId)) continue;
+    seen.add(authUserId);
+    const authEmail = await resolveEmployeeAuthEmail(admin, emp, PHONE_LOGIN_ROLES);
+    if (!authEmail) continue;
     const { data: signInData, error: signInErr } = await anonForLogin.auth.signInWithPassword({
-      email: emp.email as unknown as string,
+      email: authEmail,
       password,
     });
     if (!signInErr && signInData.session) {
@@ -158,5 +194,5 @@ serve(async (req) => {
     }
   }
 
-  return await fail();
+  return fail();
 });

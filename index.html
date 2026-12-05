@@ -4638,8 +4638,8 @@ body:has(#pentaPreviewChip) #staff-panel { padding-top: calc(48px + env(safe-are
 }
 
 </style>
-<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"/>
-<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+<link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" integrity="sha384-sHL9NAb7lN7rfvG5lfHpm643Xkcjzp4jFvuavGOndn6pjVqS6ny56CAt3nsEVT4H" crossorigin="anonymous"/>
+<script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha384-cxOPjt7s7Iz04uaHJceBmS+qpjv2JkIHNVcuOrM+YHwZOmJGBXI00mdUXEq65HTH" crossorigin="anonymous"></script>
 <!-- jsPDF: Team Day Report's "Download PDF" button. Client-side only,
      no server round trip -- same reasoning as every other report's CSV
      download. Chosen over window.print() because this app is used as
@@ -4648,9 +4648,9 @@ body:has(#pentaPreviewChip) #staff-panel { padding-top: calc(48px + env(safe-are
      save() (the same Blob+<a> download mechanism this file's CSV
      exports already use by hand) works the same way in Safari and in
      the installed app. -->
-<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js"></script>
+<script src="https://cdn.jsdelivr.net/npm/jspdf@2.5.1/dist/jspdf.umd.min.js" integrity="sha384-JcnsjUPPylna1s1fvi1u12X5qjY5OL56iySh75FdtrwhO/SWXgMjoVqcKyIIWOLk" crossorigin="anonymous"></script>
 <!-- Supabase JS SDK. The PentaAuth IIFE near the bottom of the body creates the client and exposes signIn/signOut/resetPassword for the #penta-login-screen form. -->
-<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2"></script>
+<script src="https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2.120.0/dist/umd/supabase.js" integrity="sha384-52qrr4g2otI6DO3GY9aVkrMvpcIQmZsUFXzMF3SqV/x7cWDxfdXmNBaNj1lio1MV" crossorigin="anonymous"></script>
 </head>
 <body style="touch-action:manipulation">
 
@@ -48253,6 +48253,7 @@ async function pentaSignOut() {
     console.error('signout error', e);
   }
   try { localStorage.removeItem('sb-wymoezilyjmyibmuqqmr-auth-token'); } catch (e) {}
+  try { _pentaClearSensitiveLocalStorage(); } catch (e) { console.error('[signout] cache purge error:', e); }
   // Bug 6.8-#1 fix: re-arm pre-auth gate before reload so any reload delay
   // doesn't expose manager shell. Auth-flash IIFE re-sets on next load.
   try { document.documentElement.classList.add('pre-auth'); } catch (e) {}
@@ -48436,12 +48437,51 @@ function pentaWireLoginForm() {
 // Sprint 4.2.A — clean Supabase sign-out. Replaces the legacy in-app PIN-pad
 // re-show that lingered past Phase 4D. After signOut + reload, the boot router
 // routes to #penta-login-screen for both manager and employee.
+// Security: localStorage keys holding client/employee PII, business data or
+// credentials. Cleared on logout. Device preferences (theme, language, UI
+// toggles, home-screen layout) are deliberately NOT listed. The per-business
+// job write queue (cleanco_job_write_queue_<bid>) is also kept on purpose --
+// it holds unsynced work that must survive a logout (see Step 2.H).
+var _PENTA_LOGOUT_CLEAR_KEYS = [
+  // tokens / credentials
+  'rc_token', 'rc_refresh', 'rc_token_expiry', 'rc_verifier', 'rc_my_number',
+  'claire_did_key', 'claire_did_proxy', 'claire_did_image_url', 'claire_photo', 'claire_last_error',
+  // client data
+  'client_keys', 'cleanco_clients', 'cleanco_payments', 'client_extras', 'client_cancels',
+  'client_scores', 'cleanco_jobs', 'cleanco_jobs_v2', 'cleanco_pending', 'cleanco_tasks',
+  'cleanco_activity_log', 'cleanco_actor_name', 'sheets_last_sync',
+  'ff_geocache', 'ff_geocache_v3', 'ff_drivecache', 'osrm_cache',
+  // employee data
+  'empHours_cache', 'roster_term_data', 'emp_signatures', 'job_applications',
+  'emp_completed', 'emp_forms', 'emp_staff_chats', 'emp_week_ratings', 'cleanco_staff_chats',
+  'daily_assignments', 'lunch_edits', '_empLunchStop', 'phase3c_divergences'
+];
+var _PENTA_LOGOUT_CLEAR_PREFIXES = [
+  'cc_client_', 'weekHours_', 'client_notes_', 'empTasks_', 'emp_chat_lastread_',
+  'emp_forms_pending_', 'note_transl_', '_empHrs_archived_', 'empHrs_',
+  'claire_local_conv_', 'osrm_'
+];
+function _pentaClearSensitiveLocalStorage() {
+  var keys = [];
+  try { keys = Object.keys(localStorage); } catch (e) { keys = []; }
+  keys.forEach(function (k) {
+    try {
+      var hit = _PENTA_LOGOUT_CLEAR_KEYS.indexOf(k) !== -1 ||
+        _PENTA_LOGOUT_CLEAR_PREFIXES.some(function (p) { return k.indexOf(p) === 0; });
+      if (hit) localStorage.removeItem(k);
+    } catch (e) {}
+  });
+}
+
 async function logout() {
   try {
     const sb = window.supabaseClient || (window.PentaAuth && window.PentaAuth.client);
     if (sb && sb.auth) await sb.auth.signOut({ scope: 'global' });
   } catch (e) { console.error('[logout] signOut error:', e); }
   try { localStorage.removeItem('sb-wymoezilyjmyibmuqqmr-auth-token'); } catch (e) {}
+  // Security: purge cached tenant data (client/employee PII, tokens) so the
+  // next person on this device can't read it from localStorage.
+  try { _pentaClearSensitiveLocalStorage(); } catch (e) { console.error('[logout] cache purge error:', e); }
   // Bug 6.8-#1 fix: re-arm pre-auth gate before reload.
   try { document.documentElement.classList.add('pre-auth'); } catch (e) {}
   location.reload();
@@ -52143,6 +52183,7 @@ async function portalLogout() {
     if (sb && sb.auth) await sb.auth.signOut({ scope: 'global' });
   } catch (e) { console.error('[portalLogout] signOut error:', e); }
   try { localStorage.removeItem('sb-wymoezilyjmyibmuqqmr-auth-token'); } catch (e) {}
+  try { _pentaClearSensitiveLocalStorage(); } catch (e) { console.error('[portalLogout] cache purge error:', e); }
   location.reload();
 }
 
@@ -58961,53 +59002,7 @@ function openScoreCard(el) {
   d.appendChild(inner);
   document.body.appendChild(d);
 }
-// SYNC
-function syncSheets() {
-  var SCHED = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSFM6p4vFIqzk02UdzYkY3NoylgqtfvRPyEazKIBaSU3tvCSHkcOTI85u_LrE530UofRs6G5-3K2OxW/pub?gid=0&single=true&output=csv';
-  var CANCEL = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSFM6p4vFIqzk02UdzYkY3NoylgqtfvRPyEazKIBaSU3tvCSHkcOTI85u_LrE530UofRs6G5-3K2OxW/pub?gid=981364203&single=true&output=csv';
-  var KEYS = 'https://docs.google.com/spreadsheets/d/e/2PACX-1vSFM6p4vFIqzk02UdzYkY3NoylgqtfvRPyEazKIBaSU3tvCSHkcOTI85u_LrE530UofRs6G5-3K2OxW/pub?gid=713428866&single=true&output=csv';
-  var done = 0;
-  function tick() { done++; if (done>=3) { setTimeout(function(){ autoGenerateSchedule(); render&&render(); renderCal&&renderCal(); }, 300); } }
-  fetch(CANCEL).then(function(r){return r.text();}).then(function(csv){
-    var rows=parseCSV(csv),c={};
-    for(var i=1;i<rows.length;i++){var n=(rows[i][0]||'').trim();if(n)c[n]=(c[n]||0)+1;}
-    localStorage.setItem('client_cancels',JSON.stringify(c));tick();
-  }).catch(tick);
-  fetch(KEYS).then(function(r){return r.text();}).then(function(csv){
-    var rows=parseCSV(csv),k={};
-    for(var i=1;i<rows.length;i++){var ln=(rows[i][1]||'').trim(),kn=(rows[i][0]||'').trim();if(ln)k[ln.toLowerCase()]={key:kn,fn:(rows[i][2]||'').trim(),code:''};}
-    localStorage.setItem('client_keys',JSON.stringify(k));tick();
-  }).catch(tick);
-  fetch(SCHED).then(function(r){return r.text();}).then(function(csv){
-    var rows=parseCSV(csv);
-    if(rows.length>1){
-      var h=rows[0].map(function(x){return(x||'').toLowerCase();});
-      var nc=h.findIndex(function(x){return x.includes('customer');}),lc=h.findIndex(function(x){return x.includes('location');}),tc=h.findIndex(function(x){return x.includes('team');}),dc=h.findIndex(function(x){return x.includes('date');}),sc=h.findIndex(function(x){return x.includes('start');}),pc=h.findIndex(function(x){return x.includes('total');}),fc=h.findIndex(function(x){return x.includes('freq');});
-      var nj=[];
-      for(var i=1;i<rows.length;i++){
-        var row=rows[i],rn=(row[nc]||'').trim(),rd=(row[dc]||'').trim();
-        if(!rn||!rd)continue;
-        var dt=new Date(rd);if(isNaN(dt))continue;
-        var ds=dt.getFullYear()+'-'+String(dt.getMonth()+1).padStart(2,'0')+'-'+String(dt.getDate()).padStart(2,'0');
-        var parts=rn.split(','),dn=parts.length>1?parts[1].trim()+' '+parts[0].trim():rn;
-        var m=PentaClients.findClient(function(cl){return cl.ln.toLowerCase()===(parts[0]||'').trim().toLowerCase();});
-        nj.push({id:'sh_'+i+'_'+ds,clientName:dn,clientId:m?m.id:'',addr:(row[lc]||(m?m.addr+', '+m.city:'')).trim(),team:(row[tc]||'').trim(),date:ds,time:(row[sc]||'9:00 AM').trim(),pkg:m?(m.pkg||''):'',notes:m?(m.notes||''):'',phone:m?m.ph:'',price:(row[pc]||'').replace('$','').trim(),freq:(row[fc]||'').trim(),done:false,fromSheets:true});
-      }
-      jobs=nj.concat(jobs.filter(function(j){return !j.fromSheets;}));saveJobs();
-      // Update client_extras with price from sheet
-      var extras = JSON.parse(localStorage.getItem('client_extras')||'{}');
-      nj.forEach(function(j){
-        if (j.clientId && j.price) {
-          if (!extras[j.clientId]) extras[j.clientId] = {};
-          extras[j.clientId].avgRev = j.price.startsWith('$') ? j.price : '$'+j.price;
-        }
-      });
-      localStorage.setItem('client_extras', JSON.stringify(extras));
-    }
-    tick();
-  }).catch(tick);
-}
-
+// (removed: dead legacy Sheets sync function with hard-coded public Google Sheets CSV URLs)
 
 // ═══════════════════════════════════════════════════════════════════════
 // SMART PROCUREMENT — INVENTORY
