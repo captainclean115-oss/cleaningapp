@@ -15,9 +15,26 @@
   Security:
     - D-ID key stays on Cloudflare, never ships to the browser.
     - CORS is restricted to ALLOWED_ORIGIN so random sites can't burn your D-ID credits.
-    - If you want stricter protection, add a SHARED_SECRET var and have the app send it
-      as an `X-Claire-Auth` header.
+    - When ALLOWED_ORIGIN is set, requests with NO Origin header (curl, server-side
+      scripts) are rejected too -- previously only a *mismatched* Origin was refused.
+    - Only GET and POST are relayed (plus OPTIONS preflight).
+    - Optional: add a SHARED_SECRET secret and have the app send it as an
+      `X-Claire-Auth` header; when set, it is required (constant-time compare).
+      (Not a Supabase JWT check: the browser call site, disabled since 2026-04-18,
+      never sent one.)
 */
+
+// Constant-time string compare for the shared secret.
+function timingSafeEqual(a, b) {
+  if (!a || !b) return false;
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
+}
 
 export default {
   async fetch(req, env) {
@@ -28,7 +45,7 @@ export default {
     const corsHeaders = {
       'Access-Control-Allow-Origin': allowOrigin,
       'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
-      'Access-Control-Allow-Headers': 'Content-Type',
+      'Access-Control-Allow-Headers': 'Content-Type, X-Claire-Auth',
       'Access-Control-Max-Age': '86400',
       'Vary': 'Origin',
     };
@@ -37,8 +54,18 @@ export default {
       return new Response(null, { status: 204, headers: corsHeaders });
     }
 
-    if (allowed !== '*' && origin && origin !== allowed) {
+    if (req.method !== 'GET' && req.method !== 'POST') {
+      return new Response('Method not allowed', { status: 405, headers: { ...corsHeaders, 'Allow': 'GET, POST, OPTIONS' } });
+    }
+
+    // A configured origin must be PRESENT and match -- a missing Origin
+    // header (non-browser client) is no longer waved through.
+    if (allowed !== '*' && origin !== allowed) {
       return new Response('Forbidden origin', { status: 403, headers: corsHeaders });
+    }
+
+    if (env.SHARED_SECRET && !timingSafeEqual(req.headers.get('X-Claire-Auth') || '', env.SHARED_SECRET)) {
+      return new Response('Unauthorized', { status: 401, headers: corsHeaders });
     }
 
     if (!env.DID_KEY) {
@@ -71,7 +98,8 @@ export default {
     try {
       resp = await fetch(didUrl, init);
     } catch (e) {
-      return new Response(JSON.stringify({ error: 'Upstream fetch failed: ' + e.message }), {
+      console.error('[claire-did] upstream fetch failed:', e && e.message);
+      return new Response(JSON.stringify({ error: 'Upstream fetch failed' }), {
         status: 502,
         headers: { ...corsHeaders, 'Content-Type': 'application/json' },
       });

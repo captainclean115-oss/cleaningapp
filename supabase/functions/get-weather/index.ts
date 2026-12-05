@@ -59,6 +59,10 @@ function json(status: number, body: unknown) {
 const cache = new Map<string, { data: unknown; expiresAt: number }>();
 const TTL_MS = 10 * 60 * 1000;
 
+function redactKey(s: string): string {
+  return OWM_KEY ? s.split(OWM_KEY).join("[redacted]") : s;
+}
+
 serve(async (req) => {
   if (req.method === "OPTIONS") return new Response("ok", { headers: corsHeaders });
   if (req.method !== "POST")    return json(405, { error: "Method not allowed" });
@@ -74,7 +78,7 @@ serve(async (req) => {
   const { data: callerData, error: callerErr } = await caller.auth.getUser(jwt);
   if (callerErr) {
     console.error("[get-weather] auth getUser failed:", callerErr.message);
-    return json(401, { error: "Invalid JWT", detail: callerErr.message });
+    return json(401, { error: "Invalid JWT" });
   }
   if (!callerData.user) return json(401, { error: "Invalid JWT (no user)" });
   const callerAuthId = callerData.user.id;
@@ -129,21 +133,23 @@ serve(async (req) => {
   try {
     resp = await fetch(url);
   } catch (e) {
-    const msg = (e as Error).message || String(e);
+    // Fetch errors can echo the request URL, which carries appid=<key>:
+    // redact before logging and never return it to the browser.
+    const msg = redactKey((e as Error).message || String(e));
     console.error("[get-weather] upstream fetch threw:", msg);
-    return json(502, { error: "OpenWeather fetch failed", detail: msg });
+    return json(502, { error: "OpenWeather fetch failed" });
   }
   if (!resp.ok) {
     const detail = await resp.text();
-    console.error(`[get-weather] OpenWeather ${resp.status}:`, detail.slice(0, 200));
-    return json(502, { error: "OpenWeather error", status: resp.status, detail });
+    console.error(`[get-weather] OpenWeather ${resp.status}:`, redactKey(detail.slice(0, 200)));
+    return json(502, { error: "OpenWeather error", status: resp.status });
   }
   let data: unknown;
   try {
     data = await resp.json();
   } catch (e) {
-    const msg = (e as Error).message || String(e);
-    return json(502, { error: "OpenWeather JSON parse failed", detail: msg });
+    console.error("[get-weather] OpenWeather JSON parse failed:", redactKey((e as Error).message || String(e)));
+    return json(502, { error: "OpenWeather JSON parse failed" });
   }
 
   cache.set(cacheKey, { data, expiresAt: Date.now() + TTL_MS });

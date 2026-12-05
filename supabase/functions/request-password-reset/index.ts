@@ -18,8 +18,8 @@
 // confirm or change that value -- it was not visible through any
 // read-only SQL/MCP tool available this session.
 //
-// Rate limits (via the SAME generic rate_limit_check/increment RPCs
-// send-sms already uses -- no new table): 3 requests per phone per hour,
+// Rate limits (via the atomic check_rate_limit RPC from mig 061 -- no
+// new table): 3 requests per phone per hour,
 // 10 requests per IP per hour. Both checked before any lookup, so a
 // flood of requests for the SAME phone (or from the SAME IP across many
 // phones) never reaches the employees table or RingCentral at all.
@@ -51,6 +51,34 @@ function normalizePhone(raw: string): string | null {
   if (digits.length === 11 && digits[0] === "1") return digits.slice(1);
   if (digits.length === 10) return digits;
   return null;
+}
+
+// Security: resolve the auth identity from employees.auth_user_id (the
+// login actually linked to this employee), NOT from employees.email --
+// a manager can type any email onto an employee row, which would
+// otherwise let a phone number on that row act for (or send a recovery
+// link to) somebody else's account, e.g. the owner's. The linked
+// public.users row(s) must also be in the employee row's business and
+// carry an allowed role.
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+async function resolveEmployeeAuthEmail(
+  admin: ReturnType<typeof createClient>,
+  emp: { auth_user_id?: unknown; business_id?: unknown },
+  allowedRoles: Set<string>,
+): Promise<string | null> {
+  const authUserId = String(emp.auth_user_id || "");
+  if (!UUID_RE.test(authUserId)) return null;
+  const { data: rows, error: rowsErr } = await admin
+    .from("users")
+    .select("id, business_id, role")
+    .or(`id.eq.${authUserId},auth_user_id.eq.${authUserId}`);
+  if (rowsErr || !rows || rows.length === 0) return null;
+  for (const r of rows as Array<{ business_id: string; role: string }>) {
+    if (r.business_id !== emp.business_id || !allowedRoles.has(r.role)) return null;
+  }
+  const { data: authData, error: authErr } = await admin.auth.admin.getUserById(authUserId);
+  if (authErr || !authData?.user?.email) return null;
+  return authData.user.email;
 }
 
 // The ONE response shape for every "normal" outcome -- found or not
@@ -150,16 +178,18 @@ serve(async (req) => {
   // the EXACT SAME generic response (not a distinct "rate limited"
   // message), so hammering this endpoint can't be used to distinguish
   // "real phone, now rate-limited" from "fake phone" either.
-  const phoneKey = `reset:phone:${normalized || rawPhone}`;
+  // Atomic check-and-increment (mig 061 check_rate_limit): every request
+  // counts, found or not, and concurrent requests can't overshoot the way
+  // the old check-then-fire-and-forget-increment pattern could. Fails
+  // CLOSED: if the limiter errors we send nothing (generic response).
+  const phoneKey = `reset:phone:${normalized || rawPhone.slice(0, 32)}`;
   const ipKey = `reset:ip:${ip}`;
-  const phoneCheck = await admin.rpc("rate_limit_check", { p_key: phoneKey, p_max: 3, p_window_seconds: 3600 });
-  const ipCheck = await admin.rpc("rate_limit_check", { p_key: ipKey, p_max: 10, p_window_seconds: 3600 });
-  const rateLimited = (phoneCheck.data === false) || (ipCheck.data === false);
-  // Always increment both (best-effort) regardless of outcome below --
-  // every request against this endpoint counts toward the limit, found
-  // or not, so probing can't avoid consuming budget.
-  admin.rpc("rate_limit_increment", { p_key: phoneKey, p_window_seconds: 3600 }).catch(() => {});
-  admin.rpc("rate_limit_increment", { p_key: ipKey, p_window_seconds: 3600 }).catch(() => {});
+  const phoneCheck = await admin.rpc("check_rate_limit", { p_key: phoneKey, p_max_calls: 3, p_window_seconds: 3600 });
+  const ipCheck = await admin.rpc("check_rate_limit", { p_key: ipKey, p_max_calls: 10, p_window_seconds: 3600 });
+  if (phoneCheck.error || ipCheck.error) {
+    console.error("[request-password-reset] check_rate_limit failed:", phoneCheck.error?.message || ipCheck.error?.message);
+  }
+  const rateLimited = (phoneCheck.data !== true) || (ipCheck.data !== true);
 
   if (rateLimited || !normalized) {
     return json(200, GENERIC_RESPONSE);
@@ -167,7 +197,7 @@ serve(async (req) => {
 
   const { data: matches, error: lookupErr } = await admin
     .from("employees")
-    .select("id, email, business_id, status")
+    .select("id, phone, business_id, status, auth_user_id")
     .eq("status", "active")
     .not("phone", "is", null);
   if (lookupErr) {
@@ -201,12 +231,22 @@ serve(async (req) => {
   // Every outcome below is now logged for operators (never the raw
   // link/token) but never changes what the CALLER receives -- that is
   // always the one GENERIC_RESPONSE, returned once, after the loop.
+  // Password reset by text is for plain employees only -- managers and
+  // owners reset through the normal email flow.
+  const seen = new Set<string>();
   for (const emp of candidates) {
-    if (!emp.email) continue;
     try {
+      const authUserId = String(emp.auth_user_id || "");
+      if (!authUserId || seen.has(authUserId)) continue;
+      seen.add(authUserId);
+      const authEmail = await resolveEmployeeAuthEmail(admin, emp, new Set(["employee"]));
+      if (!authEmail) {
+        console.error("[request-password-reset] matched employee has no eligible linked login (id redacted from log)");
+        continue;
+      }
       const linkRes = await admin.auth.admin.generateLink({
         type: "recovery",
-        email: emp.email as unknown as string,
+        email: authEmail,
         options: { redirectTo: "https://captainclean115-oss.github.io/cleaningapp/reset.html" },
       });
       if (linkRes.error || !linkRes.data?.properties?.action_link) {

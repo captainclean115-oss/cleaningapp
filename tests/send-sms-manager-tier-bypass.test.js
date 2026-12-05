@@ -71,7 +71,15 @@ function check(label, actual, expected) {
     return !(!allowUnknown && !isManagerTier);
   }
   check('an owner/manager/admin/dispatcher bypasses the allowlist even with allowUnknown=false (the whole point of this feature)', shouldBypassAllowlist(false, true), true);
-  check('an employee does NOT bypass the allowlist even if a client somehow sent allowUnknown=true (role still decided server-side)', shouldBypassAllowlist(true, false) , true); // NOTE: allowUnknown=true still legitimately bypasses for ANY role today (pre-existing sendReply/sendQuoteViaRC behavior) -- this assertion documents that this feature did not remove or narrow that pre-existing flag-based bypass, only ADDED a role-based one alongside it.
+  // Security hardening: the allow_unknown_recipient flag is only honored
+  // for manager-tier callers -- allowUnknown itself is computed as
+  // `flag === true && isManagerTier`, so an employee sending the flag
+  // ends up with allowUnknown=false and stays gated.
+  const allowUnknownMarker = 'const allowUnknown = body.allow_unknown_recipient === true && isManagerTier;';
+  check('allowUnknown is only true for manager-tier callers (flag ignored for employees)', src.includes(allowUnknownMarker), true);
+  function effectiveAllowUnknown(flag, isManagerTier) { return flag === true && isManagerTier; }
+  check('an employee sending allow_unknown_recipient=true does NOT bypass the allowlist', shouldBypassAllowlist(effectiveAllowUnknown(true, false), false), false);
+  check('a manager sending allow_unknown_recipient=true still bypasses', shouldBypassAllowlist(effectiveAllowUnknown(true, true), true), true);
   check('an employee with allowUnknown=false stays gated (no bypass at all)', shouldBypassAllowlist(false, false), false);
 
   // Oversized-message check, also added by this feature -- confirmed

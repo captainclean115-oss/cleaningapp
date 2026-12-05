@@ -37,6 +37,11 @@ const path = require('path');
 
 const INDEX_HTML = path.join(__dirname, '..', 'index.html');
 const src = fs.readFileSync(INDEX_HTML, 'utf8');
+// Security hardening: render paths now call the global escapeHtml()
+// helper; load the real one from index.html into test sandboxes.
+const _escapeHtmlSrc = (src.match(/^function escapeHtml\(s\) \{[^\n]*\}$/m) || [])[0];
+const escapeHtml = new Function(_escapeHtmlSrc + '\nreturn escapeHtml;')();
+
 
 let pass = 0, fail = 0;
 function check(label, actual, expected) {
@@ -83,6 +88,7 @@ const uaSource = src.slice(uaStartIdx, uaEndIdx);
 
 function buildSandbox(overrides) {
   const sandbox = Object.assign({
+    escapeHtml,
     dateStr: '2026-09-17',
     teams: ['B1', 'S1'],
     html: '',

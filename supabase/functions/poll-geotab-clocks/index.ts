@@ -380,18 +380,53 @@ if (!ANON_KEY) throw new Error("Missing SUPABASE_ANON_KEY env var");
 
 const MANAGER_ROLES = new Set(["owner", "admin", "manager", "dispatcher"]);
 
+// Constant-time string compare for secrets (service key).
+function timingSafeEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
+}
+
+// Is this bearer token a genuine service-role credential? Fast path: it is
+// byte-identical to this function's own SUPABASE_SERVICE_ROLE_KEY (what
+// pg_cron's trigger_poll_geotab_clocks sends from Vault). Fallback, for a
+// service-role JWT that differs from the env copy (e.g. a rotated key still
+// in Vault): have Supabase Auth VERIFY it -- the GoTrue admin API only
+// answers a correctly-signed token whose role is service_role. The old code
+// just base64-decoded the payload's role claim, which anyone can forge.
+async function isServiceRoleToken(token: string): Promise<boolean> {
+  if (timingSafeEqual(token, SERVICE_KEY)) return true;
+  let claimedRole = "";
+  try {
+    claimedRole = (JSON.parse(atob(token.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).role) || "";
+  } catch {
+    return false;
+  }
+  if (claimedRole !== "service_role") return false;
+  try {
+    const resp = await fetch(`${SUPABASE_URL}/auth/v1/admin/users?page=1&per_page=1`, {
+      headers: { Authorization: `Bearer ${token}`, apikey: token },
+    });
+    await resp.body?.cancel();
+    return resp.ok;
+  } catch (e) {
+    console.error("[poll-geotab-clocks] service-role verification failed:", (e as Error).message);
+    return false;
+  }
+}
+
 serve(async (req) => {
   if (req.method !== "POST" && req.method !== "GET") return json(405, { error: "Method not allowed" });
 
   const authHeader = req.headers.get("Authorization") || "";
   const jwt = authHeader.replace(/^Bearer\s+/i, "").trim();
   if (!jwt) return json(401, { error: "Missing Authorization header" });
-  let decodedRole = "";
-  try {
-    decodedRole = (JSON.parse(atob(jwt.split(".")[1].replace(/-/g, "+").replace(/_/g, "/"))).role) || "";
-  } catch {
-    return json(401, { error: "Malformed JWT" });
-  }
+  const isServiceRole = await isServiceRoleToken(jwt);
 
   const admin = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
 
@@ -399,15 +434,16 @@ serve(async (req) => {
   // clicking "Run poll now" in Admin -> Fleet Tracking (their own user
   // JWT, scoped to their own tenant only). Anything else is rejected.
   // The platform's own JWT-signature verification (verify_jwt=true) has
-  // already run by the time this code executes -- for the service_role
-  // path, checking the decoded role claim is sufficient. For the manual
+  // already run by the time this code executes; the service_role path is
+  // additionally checked against the real service key (isServiceRoleToken
+  // -- never a bare decoded claim). For the manual
   // path we go further and re-verify the JWT against Supabase Auth
   // (caller.auth.getUser), since this path grants an authenticated user
   // the ability to trigger polling, not just read data.
   let trigger: "cron" | "manual" = "cron";
   let scopedBusinessId: string | null = null;
 
-  if (decodedRole === "service_role") {
+  if (isServiceRole) {
     trigger = "cron";
   } else {
     const caller = createClient(SUPABASE_URL, ANON_KEY);

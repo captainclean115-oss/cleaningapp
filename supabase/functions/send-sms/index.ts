@@ -171,7 +171,7 @@ serve(async (req) => {
   const { data: callerData, error: callerErr } = await caller.auth.getUser(jwt);
   if (callerErr) {
     console.error("[auth] getUser failed:", callerErr.message, callerErr);
-    return json(401, { error: "Invalid JWT", detail: callerErr.message });
+    return json(401, { error: "Invalid JWT" });
   }
   if (!callerData.user) return json(401, { error: "Invalid JWT (no user)" });
   const callerAuthId = callerData.user.id;
@@ -241,7 +241,12 @@ serve(async (req) => {
   // Strict-equality boolean check: only the literal `true` enables the
   // bypass. Truthy strings ("true", "1") or numbers don't qualify, so a
   // confused caller can't accidentally widen the surface.
-  const allowUnknown = body.allow_unknown_recipient === true;
+  //
+  // Security: the flag is only honored for manager-tier callers. An
+  // employee (or a caller with no role) sending it is still gated by the
+  // contact-list check below -- otherwise any signed-in employee could
+  // text arbitrary numbers from the business line.
+  const allowUnknown = body.allow_unknown_recipient === true && isManagerTier;
   if (!toRaw)   return json(400, { error: "Missing to_phone" });
   if (!message) return json(400, { error: "Missing message" });
   // Oversized-message check -- did not exist before this change (an
@@ -439,7 +444,7 @@ serve(async (req) => {
         p_provider:    "ringcentral",
         p_error:       `RC SMS send ${sendResp.status}: ${detail.slice(0, 200)}`,
       });
-      return json(502, { error: "RC SMS send failed", status: sendResp.status, detail });
+      return json(502, { error: "RC SMS send failed", status: sendResp.status });
     }
     const sent = await sendResp.json();
     await admin.rpc("mark_phone_integration_used", {
@@ -459,6 +464,7 @@ serve(async (req) => {
       p_provider:    "ringcentral",
       p_error:       msg,
     });
-    return json(500, { error: "SMS exception", detail: msg });
+    console.error("[send-sms] SMS exception:", msg);
+    return json(500, { error: "SMS exception" });
   }
 });
