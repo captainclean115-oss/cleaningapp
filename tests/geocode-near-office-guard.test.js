@@ -9,10 +9,10 @@ function check(name, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + name); if (!ok
 
 function load(responses, offices) {
   const calls = [];
-  const ctx = { console: { warn() {}, log() {} }, encodeURIComponent, isFinite, Math, Number,
+  const ctx = { console: { warn() {}, log() {} }, encodeURIComponent, isFinite, Math, Number, setTimeout, Date, Promise,
     window: { PentaOffices: { listSync: () => offices } },
     fetch: async (url) => {
-      calls.push(url);
+      calls.push({url, at: Date.now()});
       const r = responses(url);
       return { status: 200, ok: true, json: async () => r };
     } };
@@ -35,6 +35,9 @@ const photonNY = { features: [{ geometry: { coordinates: [-75.88, 43.98] } }] };
   }, MANNA);
   let r = await t.G.geocodeAddress('429 North St.', 'Jefferson', '01522');
   check('out-of-state match rejected, zip fallback used', r.status === 'ok' && Math.abs(r.lat - 42.37) < 0.01);
+  const nomTimes = t.calls.filter(c => c.url.includes('nominatim')).map(c => c.at);
+  const gaps = nomTimes.slice(1).map((x, i) => x - nomTimes[i]);
+  check('lookups to the same service spaced >= 1.1s (' + gaps.join(',') + 'ms)', nomTimes.length === 2 && gaps.every(g => g >= 1090));
 
   // 2. Every result far away -> failed (no wrong pin saved).
   t = load(url => url.includes('nominatim') ? [NY] : photonNY, MANNA);
