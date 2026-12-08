@@ -16265,7 +16265,39 @@ function _renderGeocodeBatchBar() {
   if (progWrap) progWrap.style.display = 'none';
 }
 
+// Bulk "Re-geocode all missing": hand the work to the geocode-clients
+// Edge Function, which runs in the background (and every 10 min on its
+// own), so the app doesn't have to stay open. Falls back to the on-phone
+// loop only if the server can't be reached.
 async function batchReGeocodeMissing() {
+  if (_geocodeBatchRunning) return;
+  var sb = window.supabaseClient || (window.PentaAuth && window.PentaAuth.client);
+  if (sb && sb.functions) {
+    var btn0 = document.getElementById('geocode-batch-btn');
+    var label0 = document.getElementById('geocode-batch-label');
+    if (btn0) { btn0.disabled = true; btn0.textContent = 'Starting…'; }
+    try {
+      var res = await sb.functions.invoke('geocode-clients', { body: {} });
+      if (!res.error && res.data) {
+        var d = res.data;
+        var msg = d.already_running
+          ? 'Already running on the server: ' + d.remaining + ' left. You can close the app.'
+          : 'Running on the server: ' + d.remaining + ' left. You can close the app; it keeps going every 10 minutes.';
+        if (label0) label0.textContent = msg;
+        if (btn0) { btn0.disabled = false; btn0.textContent = 'Check progress'; }
+        if (typeof showToast === 'function') showToast('📍 ' + msg, 'success');
+        return;
+      }
+      console.warn('[batchReGeocodeMissing] server run failed, using on-phone loop', res.error);
+    } catch (e) {
+      console.warn('[batchReGeocodeMissing] server run threw, using on-phone loop', e);
+    }
+    if (btn0) { btn0.disabled = false; }
+  }
+  return _batchReGeocodeMissingOnPhone();
+}
+
+async function _batchReGeocodeMissingOnPhone() {
   if (_geocodeBatchRunning) return;
   // Snapshot the current filter view at click time -- these are live
   // references into PentaClients' cache (filterClients/list don't
