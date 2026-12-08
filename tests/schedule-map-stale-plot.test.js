@@ -15,15 +15,16 @@ const ctx={console,setTimeout,
  pending:[], getClientAddrForJob:j=>j.addr,
 };
 ctx.geocodeAddress=(a,cb)=>ctx.pending.push(()=>cb({lat:3,lng:3}));
-ctx._osrmCacheGet=()=>null; ctx._osrmCacheSet=()=>{};
+const saved=[];ctx.saved=saved;ctx._osrmCacheGet=()=>null; ctx._osrmCacheSet=()=>{};
 vm.createContext(ctx);
-vm.runInContext('var _inlineDataLayers=[];var _inlinePlotGen=0;'+grab('_plotInlineMapData'),ctx);
+ctx.isManagerRole=()=>true;ctx.window.PentaClients={getClient:id=>({id:'c-'+id}),updateClient:(id,p)=>saved.push([id,p])};
+vm.runInContext('var _inlineDataLayers=[];var _inlinePlotGen=0;var _mapCoordsSaved={};'+grab('_saveMapFoundCoords')+grab('_plotInlineMapData'),ctx);
 const map={fitBounds(){}};
-const mon=[{id:'a',team:'B1',addr:'x'},{id:'b',team:'B1',addr:'y'}];
-const tue=[{id:'c',team:'B1',addr:'z'}];
+const mon=[{id:'a',clientId:'a',team:'B1',addr:'x'},{id:'b',clientId:'b',team:'B1',addr:'y'}];
+const tue=[{id:'c',clientId:'c',team:'B1',addr:'z'}];
 ctx._plotInlineMapData(map,mon,'2026-12-07',null,true);   // Monday lookups in flight
 const monCbs=ctx.pending.splice(0);
 ctx._plotInlineMapData(map,tue,'2026-12-08',null,true);   // user switches to Tuesday
 ctx.pending.splice(0).forEach(f=>f());                     // Tuesday resolves
 monCbs.forEach(f=>f());                                    // Monday resolves late
-setTimeout(()=>{const pins=added.filter(a=>a.kind==='marker').length;console.log('job pins drawn:',pins-4,'(offices excluded) expect 1');process.exit(pins-4===1?0:1)},50);
+setTimeout(()=>{const pins=added.filter(a=>a.kind==='marker').length;console.log('job pins drawn:',pins-4,'(offices excluded) expect 1');const ids=saved.map(x=>x[0]).sort().join(',');console.log('locations saved for:',ids,'expect c-a,c-b,c-c');process.exit(pins-4===1&&ids==='c-a,c-b,c-c'?0:1)},50);

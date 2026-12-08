@@ -57369,6 +57369,26 @@ function geocodeAddress(addr, callback) {
   p.then(callback);
 }
 
+// The map looks up clients that have no saved location (1 per second,
+// Nominatim's limit). Save what it finds so the next map open is instant
+// instead of repeating the same slow lookups every time. Managers only:
+// employees can't edit client records.
+var _mapCoordsSaved = {};
+function _saveMapFoundCoords(pc, coords) {
+  try {
+    if (!pc || !pc.id || !coords || _mapCoordsSaved[pc.id]) return;
+    if (pc.lat != null && pc.lng != null &&
+        !(window.PentaGeocode && window.PentaGeocode.isNearOffices &&
+          !window.PentaGeocode.isNearOffices(Number(pc.lat), Number(pc.lng)))) return;
+    if (typeof isManagerRole !== 'function' || !isManagerRole()) return;
+    if (!window.PentaClients || !window.PentaClients.updateClient) return;
+    _mapCoordsSaved[pc.id] = true;
+    window.PentaClients.updateClient(pc.id, {
+      lat: coords.lat, lng: coords.lng, geocode_status: 'ok', geocoded_at: new Date().toISOString()
+    });
+  } catch (e) { console.warn('[map] could not save found location', e); }
+}
+
 function closeScheduleMap() {
   var o = document.getElementById('schedule-map-overlay');
   if (o) o.remove();
@@ -57584,7 +57604,10 @@ function _renderScheduleMapCore(containerId, opts) {
         _resolveCoords(idx, { lat: Number(pc.lat), lng: Number(pc.lng) });
       } else {
         var addr = getClientAddrForJob(j);
-        geocodeAddress(addr, function(coords) { _resolveCoords(idx, coords); });
+        geocodeAddress(addr, function(coords) {
+          _saveMapFoundCoords(pc, coords);
+          _resolveCoords(idx, coords);
+        });
       }
     });
   }
@@ -57939,7 +57962,10 @@ function _plotInlineMapData(map, dayJobs, dateStr, activeFilter, doFitBounds) {
         _resolveCoords(idx, { lat: Number(pc.lat), lng: Number(pc.lng) });
       } else {
         var addr = getClientAddrForJob(j);
-        geocodeAddress(addr, function(coords) { _resolveCoords(idx, coords); });
+        geocodeAddress(addr, function(coords) {
+          _saveMapFoundCoords(pc, coords);
+          _resolveCoords(idx, coords);
+        });
       }
     });
   }
