@@ -6628,8 +6628,21 @@ window.PentaClients = (function() {
 // =====================================================================
 window.PentaGeocode = (function() {
 
+  // Both free lookup services allow about 1 request per second. One
+  // client can take up to 4 requests (2 queries x 2 services), so pace
+  // every request here, not just once per client.
+  var _MIN_GAP_MS = 1100;
+  var _nextSlot = { nominatim: 0, photon: 0 };
+  function _waitTurn(service) {
+    var now = Date.now();
+    var at = Math.max(now, _nextSlot[service]);
+    _nextSlot[service] = at + _MIN_GAP_MS;
+    return new Promise(function(r){ setTimeout(r, at - now); });
+  }
+
   async function _tryNominatim(query) {
     try {
+      await _waitTurn('nominatim');
       var url = 'https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=' + encodeURIComponent(query);
       var res = await fetch(url, { headers: { 'User-Agent': 'PentaClean/1.0' } });
       if (res.status === 429) return { status: 'rate_limited' };
@@ -6642,6 +6655,7 @@ window.PentaGeocode = (function() {
 
   async function _tryPhoton(query) {
     try {
+      await _waitTurn('photon');
       var url = 'https://photon.komoot.io/api/?limit=1&q=' + encodeURIComponent(query);
       var res = await fetch(url);
       if (res.status === 429) return { status: 'rate_limited' };
@@ -16273,12 +16287,24 @@ async function batchReGeocodeMissing() {
     if (progFill) progFill.style.width = Math.round((i / targets.length) * 100) + '%';
     try {
       var result = await window.PentaGeocode.geocodeAddress(c.addr, c.city, c.zip);
+      // The lookup service said "too busy": wait and retry this same
+      // client rather than skipping it (and the rest of the list).
+      for (var attempt = 1; result.status === 'rate_limited' && attempt <= 3; attempt++) {
+        var waitSec = 30 * attempt;
+        if (label) label.textContent = 'Lookup service busy, waiting ' + waitSec + 's then continuing… (' + (i + 1) + ' of ' + targets.length + ')';
+        await new Promise(function(r) { setTimeout(r, waitSec * 1000); });
+        result = await window.PentaGeocode.geocodeAddress(c.addr, c.city, c.zip);
+      }
       var nowIso = new Date().toISOString();
       if (result.status === 'ok') {
         await PentaClients.updateClient(c.id, { lat: result.lat, lng: result.lng, geocode_status: 'ok', geocoded_at: nowIso });
         ok++;
       } else if (result.status === 'rate_limited') {
         rateLimited++;
+        // Still busy after ~3 minutes of retries: stop here so the rest
+        // aren't all skipped. Tapping the button again resumes.
+        console.warn('[batchReGeocodeMissing] lookup service still busy, stopping at', i + 1);
+        break;
       } else {
         await PentaClients.updateClient(c.id, { geocode_status: 'failed', geocoded_at: nowIso });
         failed++;
@@ -16296,7 +16322,7 @@ async function batchReGeocodeMissing() {
   }
   if (progFill) progFill.style.width = '100%';
   _geocodeBatchRunning = false;
-  var summary = 'Re-geocoded ' + ok + ' of ' + targets.length + (failed ? ' — ' + failed + ' failed' : '') + (rateLimited ? ' — ' + rateLimited + ' rate-limited (retry later)' : '');
+  var summary = 'Re-geocoded ' + ok + ' of ' + targets.length + (failed ? ' — ' + failed + ' failed' : '') + (rateLimited ? ' — stopped, lookup service busy. Tap the button again later to continue.' : '');
   if (typeof showToast === 'function') showToast(summary, (failed || rateLimited) ? 'error' : 'success');
   applyFilters(true);
 }
