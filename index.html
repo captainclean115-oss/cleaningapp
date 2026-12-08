@@ -6655,22 +6655,52 @@ window.PentaGeocode = (function() {
     } catch (e) { console.warn('[PentaGeocode] photon error', e); return { status: 'failed' }; }
   }
 
+  // A lookup can match a same-named town in another state (e.g. Jefferson,
+  // MA -> Jefferson County, NY; Cohasset, MA -> Cohasset, MN). Reject any
+  // result that isn't near one of this business's offices.
+  var NEAR_OFFICE_MILES = 120;
+  function _milesBetween(aLat, aLng, bLat, bLng) {
+    var R = 3959, toR = Math.PI / 180;
+    var dLat = (bLat - aLat) * toR, dLng = (bLng - aLng) * toR;
+    var x = Math.sin(dLat/2)*Math.sin(dLat/2) +
+      Math.cos(aLat*toR)*Math.cos(bLat*toR)*Math.sin(dLng/2)*Math.sin(dLng/2);
+    return R * 2 * Math.atan2(Math.sqrt(x), Math.sqrt(1-x));
+  }
+  function isNearOffices(lat, lng) {
+    if (!isFinite(lat) || !isFinite(lng)) return false;
+    var offices = [];
+    try { offices = (window.PentaOffices && window.PentaOffices.listSync) ? window.PentaOffices.listSync() : []; } catch (e) {}
+    offices = (offices || []).filter(function(o){ return o && isFinite(o.lat) && isFinite(o.lng) && o.lat !== null && o.lng !== null; });
+    if (!offices.length) return true;  // no offices set up yet: nothing to compare against
+    return offices.some(function(o){ return _milesBetween(lat, lng, Number(o.lat), Number(o.lng)) <= NEAR_OFFICE_MILES; });
+  }
+
   async function geocodeAddress(addr, city, zip) {
     if (!addr || !String(addr).trim()) return { lat: null, lng: null, status: 'failed' };
-    var query = [String(addr).trim(), city || '', zip || '', 'MA'].filter(Boolean).join(', ');
+    var street = String(addr).trim();
+    // Try the full address first, then street + zip only (villages such as
+    // Jefferson, MA aren't always known by name but the zip is).
+    var queries = [[street, city || '', zip || '', 'MA'].filter(Boolean).join(', ')];
+    if (zip) queries.push([street, zip, 'MA'].join(', '));
 
-    // Provider 1: Nominatim (preferred — better US coverage on simple addresses)
-    var nom = await _tryNominatim(query);
-    if (nom.status === 'ok') return { lat: nom.lat, lng: nom.lng, status: 'ok', provider: 'nominatim' };
+    var rateLimited = false;
+    for (var qi = 0; qi < queries.length; qi++) {
+      var query = queries[qi];
+      // Provider 1: Nominatim (preferred — better US coverage on simple addresses)
+      var nom = await _tryNominatim(query);
+      if (nom.status === 'ok' && isNearOffices(nom.lat, nom.lng)) return { lat: nom.lat, lng: nom.lng, status: 'ok', provider: 'nominatim' };
+      if (nom.status === 'ok') console.warn('[PentaGeocode] nominatim result far from offices, ignored:', query, nom.lat, nom.lng);
+      if (nom.status === 'rate_limited') rateLimited = true;
 
-    // Provider 2: Photon fallback (resolves apt suffixes, directional cities, etc.)
-    var phot = await _tryPhoton(query);
-    if (phot.status === 'ok') return { lat: phot.lat, lng: phot.lng, status: 'ok', provider: 'photon' };
+      // Provider 2: Photon fallback (resolves apt suffixes, directional cities, etc.)
+      var phot = await _tryPhoton(query);
+      if (phot.status === 'ok' && isNearOffices(phot.lat, phot.lng)) return { lat: phot.lat, lng: phot.lng, status: 'ok', provider: 'photon' };
+      if (phot.status === 'ok') console.warn('[PentaGeocode] photon result far from offices, ignored:', query, phot.lat, phot.lng);
+      if (phot.status === 'rate_limited') rateLimited = true;
+    }
 
     // Both providers exhausted — preserve rate_limited if either was throttled.
-    if (nom.status === 'rate_limited' || phot.status === 'rate_limited') {
-      return { lat: null, lng: null, status: 'rate_limited' };
-    }
+    if (rateLimited) return { lat: null, lng: null, status: 'rate_limited' };
     return { lat: null, lng: null, status: 'failed' };
   }
 
@@ -6716,7 +6746,8 @@ window.PentaGeocode = (function() {
 
   return {
     geocodeAddress: geocodeAddress,
-    batchBackfill: batchBackfill
+    batchBackfill: batchBackfill,
+    isNearOffices: isNearOffices
   };
 })();
 
@@ -57312,8 +57343,10 @@ function geocodeAddress(addr, callback) {
           return r.json();
         })
         .then(function(data) {
-          if (data && data[0]) {
-            var coords = {lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon)};
+          var coords = (data && data[0]) ? {lat: parseFloat(data[0].lat), lng: parseFloat(data[0].lon)} : null;
+          // Drop matches in a same-named town far away (another state).
+          if (coords && window.PentaGeocode && window.PentaGeocode.isNearOffices && !window.PentaGeocode.isNearOffices(coords.lat, coords.lng)) coords = null;
+          if (coords) {
             _geocodeCache[key] = coords;
             stored[key] = coords;
             try { localStorage.setItem('ff_geocache', JSON.stringify(stored)); } catch (e) {}
@@ -57546,7 +57579,8 @@ function _renderScheduleMapCore(containerId, opts) {
       // Sprint 7-map: prefer DB coords from PentaClients; fall back to legacy
       // geocodeAddress only for clients not yet backfilled.
       var pc = window.PentaClients && window.PentaClients.getClient ? window.PentaClients.getClient(j.clientId) : null;
-      if (pc && pc.lat != null && pc.lng != null) {
+      if (pc && pc.lat != null && pc.lng != null
+          && !(window.PentaGeocode && window.PentaGeocode.isNearOffices && !window.PentaGeocode.isNearOffices(Number(pc.lat), Number(pc.lng)))) {
         _resolveCoords(idx, { lat: Number(pc.lat), lng: Number(pc.lng) });
       } else {
         var addr = getClientAddrForJob(j);
@@ -57900,7 +57934,8 @@ function _plotInlineMapData(map, dayJobs, dateStr, activeFilter, doFitBounds) {
       // Sprint 7-map: prefer DB coords from PentaClients; fall back to legacy
       // geocodeAddress only for clients not yet backfilled.
       var pc = window.PentaClients && window.PentaClients.getClient ? window.PentaClients.getClient(j.clientId) : null;
-      if (pc && pc.lat != null && pc.lng != null) {
+      if (pc && pc.lat != null && pc.lng != null
+          && !(window.PentaGeocode && window.PentaGeocode.isNearOffices && !window.PentaGeocode.isNearOffices(Number(pc.lat), Number(pc.lng)))) {
         _resolveCoords(idx, { lat: Number(pc.lat), lng: Number(pc.lng) });
       } else {
         var addr = getClientAddrForJob(j);
