@@ -57347,6 +57347,15 @@ function closeScheduleMap() {
 // reflect on next render with no manual sync.
 var _inlineScheduleMap = null;
 
+// CARTO basemaps started requiring an API key (late Aug 2026): keyless
+// tiles render an "API KEY REQUIRED" watermark. Schedule maps now use
+// standard OpenStreetMap tiles, the same source the GPS map uses.
+function _pentaAddBaseTiles(map) {
+  return L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', {
+    attribution: '&copy; OpenStreetMap contributors', maxZoom: 19
+  }).addTo(map);
+}
+
 function _scheduleMapDayJobs() {
   var dateStr = calDate.getFullYear()+'-'+String(calDate.getMonth()+1).padStart(2,'0')+'-'+String(calDate.getDate()).padStart(2,'0');
   // Cancelled jobs never plot a pin or enter a team's route -- the crew
@@ -57424,12 +57433,11 @@ function _renderScheduleMapCore(containerId, opts) {
   }
 
   var map = L.map(containerId).setView([42.2, -71.2], 10);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png', {
-    attribution: '© OpenStreetMap © CARTO', maxZoom: 19, subdomains: 'abcd'
-  }).addTo(map);
-  L.tileLayer('https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png', {
-    attribution: '', maxZoom: 19, subdomains: 'abcd', opacity: 0.7
-  }).addTo(map);
+  // Lookups that finish after this map was torn down (day changed,
+  // overlay closed) must not draw on it.
+  var _mapGone = false;
+  map.on('unload', function(){ _mapGone = true; });
+  _pentaAddBaseTiles(map);
 
   if (opts.includeOffices !== false) {
     Object.values(offices).forEach(function(off) {
@@ -57480,6 +57488,7 @@ function _renderScheduleMapCore(containerId, opts) {
 
     // Sprint 7-map: when all coords resolved, plot pins + polyline.
     function _onAllResolved() {
+      if (_mapGone) return;
       jobCoords.forEach(function(coords, idx2) {
         if (!coords) return;
         var j2 = teamJobList[idx2];
@@ -57509,6 +57518,7 @@ function _renderScheduleMapCore(containerId, opts) {
             fetch(osrmUrl)
               .then(function(r){ return r.json(); })
               .then(function(data) {
+                if (_mapGone) return;
                 if (data && data.routes && data.routes[0]) {
                   _osrmCacheSet(ck, data.routes[0].geometry);
                   L.geoJSON(data.routes[0].geometry, {style:{color:c, weight:3, opacity: lo}}).addTo(map);
@@ -57516,6 +57526,7 @@ function _renderScheduleMapCore(containerId, opts) {
                   L.polyline(rp, {color:c, weight:3, opacity: lo}).addTo(map);
                 }
               }).catch(function(){
+                if (_mapGone) return;
                 L.polyline(rp, {color:c, weight:3, opacity: lo}).addTo(map);
               });
           })(color, routePoints.slice(), lineOpacity, cacheKey);
@@ -57619,6 +57630,7 @@ function _refreshFullscreenScheduleMap() {
 //   - date/jobs change   → clear data layers, replot, fitBounds only if date changed
 //   - no change          → no-op
 var _inlineDataLayers = [];   // [{layer, team, kind: 'marker'|'line'}]
+var _inlinePlotGen = 0;
 var _lastInlineDateStr = null;
 var _lastInlineJobsHash = null;
 var _lastInlineFilter = null;
@@ -57700,12 +57712,7 @@ function renderInlineScheduleMap() {
   if (!_inlineScheduleMap) {
     if (container._leaflet_id) { delete container._leaflet_id; }
     _inlineScheduleMap = L.map('schedule-inline-map').setView([42.2, -71.2], 10);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}{r}.png', {
-      attribution: '© OpenStreetMap © CARTO', maxZoom: 19, subdomains: 'abcd'
-    }).addTo(_inlineScheduleMap);
-    L.tileLayer('https://{s}.basemaps.cartocdn.com/light_only_labels/{z}/{x}/{y}{r}.png', {
-      attribution: '', maxZoom: 19, subdomains: 'abcd', opacity: 0.7
-    }).addTo(_inlineScheduleMap);
+    _pentaAddBaseTiles(_inlineScheduleMap);
   }
 
   // Path B: filter-only change — walk layers, mutate opacity, done.
@@ -57741,6 +57748,11 @@ function renderInlineScheduleMap() {
 }
 
 function _plotInlineMapData(map, dayJobs, dateStr, activeFilter, doFitBounds) {
+  // Each re-plot bumps the generation. Geocode / route lookups still in
+  // flight from an earlier plot (e.g. the previous day) check it and drop
+  // their pins instead of landing on the new day's map.
+  var myGen = ++_inlinePlotGen;
+  function stale() { return myGen !== _inlinePlotGen; }
   // v11.0.4 (Issue A): per-tenant offices via PentaOffices.
   var offices = (function(){
     var o = {};
@@ -57825,6 +57837,7 @@ function _plotInlineMapData(map, dayJobs, dateStr, activeFilter, doFitBounds) {
     });
 
     function _onAllResolved() {
+      if (stale()) return;
       jobCoords.forEach(function(coords, idx2) {
         if (!coords) return;
         var j2 = teamJobList[idx2];
@@ -57856,6 +57869,7 @@ function _plotInlineMapData(map, dayJobs, dateStr, activeFilter, doFitBounds) {
             fetch(osrmUrl)
               .then(function(r){ return r.json(); })
               .then(function(data) {
+                if (stale()) return;
                 var layer;
                 if (data && data.routes && data.routes[0]) {
                   _osrmCacheSet(ck, data.routes[0].geometry);
@@ -57865,6 +57879,7 @@ function _plotInlineMapData(map, dayJobs, dateStr, activeFilter, doFitBounds) {
                 }
                 _inlineDataLayers.push({ layer: layer, team: tm, kind: 'line' });
               }).catch(function(){
+                if (stale()) return;
                 var layer = L.polyline(rp, {color:c, weight:3, opacity: lo}).addTo(map);
                 _inlineDataLayers.push({ layer: layer, team: tm, kind: 'line' });
               });
