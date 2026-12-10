@@ -25,6 +25,11 @@ const path = require('path');
 
 const INDEX_HTML = path.join(__dirname, '..', 'index.html');
 const src = fs.readFileSync(INDEX_HTML, 'utf8');
+// Security hardening: render paths now call the global escapeHtml()
+// helper; load the real one from index.html into test sandboxes.
+const _escapeHtmlSrc = (src.match(/^function escapeHtml\(s\) \{[^\n]*\}$/m) || [])[0];
+const escapeHtml = new Function(_escapeHtmlSrc + '\nreturn escapeHtml;')();
+
 
 function extract(startMarker, endMarker, label) {
   const s = src.indexOf(startMarker);
@@ -184,6 +189,7 @@ function buildCardSandbox(opts) {
     _teamDeviceMap: {},
     _gpsDevices: [],
     _adminEsc: function (s) { return String(s); },
+    escapeHtml,
   };
   vm.createContext(sandbox);
   const html = vm.runInContext('var html = "";\n' + cardBodySource + '\nhtml;', sandbox);

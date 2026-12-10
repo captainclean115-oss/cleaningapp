@@ -84,6 +84,20 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey, x-client-info",
 };
 
+// Constant-time string compare for secrets (service key). Compares every
+// byte of the longer input so the time taken doesn't reveal how long a
+// matching prefix was.
+function timingSafeEqual(a: string, b: string): boolean {
+  if (!a || !b) return false;
+  const enc = new TextEncoder();
+  const ab = enc.encode(a);
+  const bb = enc.encode(b);
+  const len = Math.max(ab.length, bb.length);
+  let diff = ab.length ^ bb.length;
+  for (let i = 0; i < len; i++) diff |= (ab[i] ?? 0) ^ (bb[i] ?? 0);
+  return diff === 0;
+}
+
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), {
     status,
@@ -482,7 +496,7 @@ serve(async (req) => {
   // Two caller modes, same shape as rc-inbox: service role (cron / EF-to-EF)
   // takes the tenant from the payload; a user JWT resolves it from the
   // caller's own row so a manager can trigger a run from the browser.
-  const isServiceRole = jwt === SERVICE_KEY;
+  const isServiceRole = timingSafeEqual(jwt, SERVICE_KEY);
   let businessId: string | undefined;
 
   if (isServiceRole) {
@@ -491,14 +505,37 @@ serve(async (req) => {
   } else {
     const caller = createClient(SUPABASE_URL, ANON_KEY);
     const { data: callerData, error: callerErr } = await caller.auth.getUser(jwt);
-    if (callerErr)          return json(401, { error: "Invalid JWT", detail: callerErr.message });
+    if (callerErr) {
+      console.error("[score-client-health] auth getUser failed:", callerErr.message);
+      return json(401, { error: "Invalid JWT" });
+    }
     if (!callerData.user)   return json(401, { error: "Invalid JWT (no user)" });
     // `users` is one of the 5 tables service_role can actually read
     // (see the grant note below), so this direct select is fine.
     const userRow = await admin
-      .from("users").select("business_id").eq("auth_user_id", callerData.user.id).maybeSingle();
+      .from("users").select("business_id, role").eq("auth_user_id", callerData.user.id).maybeSingle();
     businessId = userRow.data?.business_id;
     if (!businessId) return json(403, { error: "No tenant for caller" });
+    // Security: a scoring run reads the tenant's whole SMS inbox + job
+    // history and writes scores -- office staff only (the Client Health
+    // "Rescore" button lives in the manager app).
+    const MANAGER_TIER_ROLES = new Set(["owner", "admin", "manager", "dispatcher"]);
+    const callerRole = userRow.data?.role;
+    if (typeof callerRole !== "string" || !MANAGER_TIER_ROLES.has(callerRole)) {
+      return json(403, { error: "Insufficient role" });
+    }
+    // Per-tenant rate limit on browser-triggered runs (atomic, mig 061).
+    // Fails CLOSED: each run fans out to RingCentral via rc-inbox.
+    const rl = await admin.rpc("check_rate_limit", {
+      p_key: `tenant:${businessId}:score-client-health`, p_max_calls: 10, p_window_seconds: 3600,
+    });
+    if (rl.error) {
+      console.error("[score-client-health] check_rate_limit failed:", rl.error);
+      return json(503, { error: "Rate limiter unavailable, try again shortly" });
+    }
+    if (rl.data !== true) {
+      return json(429, { error: "rate_limit_exceeded", detail: "Scoring can run at most 10 times per hour" });
+    }
   }
 
   // ─── Why every read below goes through an RPC ────────────────────
@@ -521,7 +558,7 @@ serve(async (req) => {
   const cfgRes = await admin.rpc("get_client_health_config", { p_business_id: businessId });
   if (cfgRes.error) {
     console.error("[score-client-health] get_client_health_config failed:", cfgRes.error);
-    return json(500, { error: "Failed to load business config", detail: cfgRes.error.message });
+    return json(500, { error: "Failed to load business config" });
   }
 
   const raw = cfgRes.data as Record<string, unknown> | null;
@@ -537,7 +574,7 @@ serve(async (req) => {
   const clientsRes = await admin.rpc("list_active_clients_for_scoring", { p_business_id: businessId });
   if (clientsRes.error) {
     console.error("[score-client-health] list_active_clients_for_scoring failed:", clientsRes.error);
-    return json(500, { error: "Failed to load clients", detail: clientsRes.error.message });
+    return json(500, { error: "Failed to load clients" });
   }
   const clients = (clientsRes.data || []) as ClientRow[];
   if (clients.length === 0) return json(200, { skipped: true, reason: "no active clients" });
@@ -552,7 +589,7 @@ serve(async (req) => {
   });
   if (jobsRes.error) {
     console.error("[score-client-health] list_jobs_for_scoring failed:", jobsRes.error);
-    return json(500, { error: "Failed to load jobs", detail: jobsRes.error.message });
+    return json(500, { error: "Failed to load jobs" });
   }
 
   // jobs.client_id is TEXT and joins clients.external_id, not clients.id.
@@ -791,7 +828,7 @@ serve(async (req) => {
   });
   if (rec.error) {
     console.error("[score-client-health] record_client_health_run failed:", rec.error);
-    return json(500, { error: "Failed to record run", detail: rec.error.message });
+    return json(500, { error: "Failed to record run" });
   }
 
   return json(200, {

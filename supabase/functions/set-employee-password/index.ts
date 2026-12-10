@@ -24,6 +24,25 @@ const corsHeaders = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization",
 };
 
+// Role ranks for the password-reset target check. Plain employees can always
+// be reset by a manager-tier caller; anything else must be strictly below the
+// caller (so only an owner can reset an admin; nobody can reset an owner or a
+// franchisor_admin from here).
+const ROLE_RANK: Record<string, number> = {
+  employee: 1,
+  dispatcher: 2,
+  manager: 3,
+  admin: 4,
+  owner: 5,
+};
+function canResetRole(callerRole: string, targetRole: string): boolean {
+  if (targetRole === "employee") return true;
+  const c = ROLE_RANK[callerRole];
+  const t = ROLE_RANK[targetRole];
+  if (!c || !t) return false;
+  return t < c;
+}
+
 function json(status: number, body: unknown) {
   return new Response(JSON.stringify(body), {
     status,
@@ -114,7 +133,7 @@ serve(async (req) => {
         return json(409, { error: "This phone number is already registered to another account. Ask the office to check the phone number on your profile." });
       }
       console.error("[set-employee-password] createUser failed for employee", emp.id, "-- error:", createErr?.message);
-      return json(500, { error: "Failed to create auth user", detail: createErr?.message });
+      return json(500, { error: "Failed to create auth user" });
     }
     authUserId = created.user.id;
 
@@ -122,7 +141,10 @@ serve(async (req) => {
       .from("employees")
       .update({ auth_user_id: authUserId, status: "active" })
       .eq("id", emp.id);
-    if (linkErr) return json(500, { error: "Failed to link employee", detail: linkErr.message });
+    if (linkErr) {
+      console.error("[set-employee-password] link failed:", linkErr.message);
+      return json(500, { error: "Failed to link employee" });
+    }
 
     const { error: pubUserErr } = await admin.from("users").upsert(
       {
@@ -138,14 +160,43 @@ serve(async (req) => {
     );
     if (pubUserErr) {
       console.error("public.users upsert FAILED:", pubUserErr);
-      return json(500, { error: "Failed to create users record", detail: pubUserErr.message, code: pubUserErr.code });
+      return json(500, { error: "Failed to create users record" });
     }
   } else {
+    // Security: employees.auth_user_id is manager-writable, so never trust it
+    // blindly. The linked public.users row(s) (keyed by id, with auth_user_id
+    // mirrored) must be in the caller's business and strictly below the
+    // caller's rank (plain employees always allowed). Otherwise a manager
+    // could point an employee row at the owner's auth account and reset the
+    // owner's password.
+    const { data: targetRows, error: targetErr } = await admin
+      .from("users")
+      .select("id, business_id, role")
+      .or(`id.eq.${authUserId},auth_user_id.eq.${authUserId}`);
+    if (targetErr) {
+      console.error("[set-employee-password] target users lookup failed:", targetErr.message);
+      return json(500, { error: "Failed to verify target account" });
+    }
+    if (!targetRows || targetRows.length === 0) {
+      return json(409, { error: "This employee's login is not linked to a user in your business. Use Send Invite instead." });
+    }
+    for (const t of targetRows) {
+      if (t.business_id !== callerUser.business_id) {
+        return json(403, { error: "Cross-tenant operation blocked" });
+      }
+      if (!canResetRole(callerUser.role as string, t.role as string)) {
+        return json(403, { error: "You can't reset the password of a user with an equal or higher role" });
+      }
+    }
+
     const { error: updErr } = await admin.auth.admin.updateUserById(authUserId, {
       password: temp_password,
       app_metadata: { must_change_password: true },
     });
-    if (updErr) return json(500, { error: "Failed to update password", detail: updErr.message });
+    if (updErr) {
+      console.error("[set-employee-password] updateUserById failed:", updErr.message);
+      return json(500, { error: "Failed to update password" });
+    }
   }
 
   return json(200, { success: true, email: emp.email });

@@ -51,7 +51,14 @@ const proposalCardSrc = extract(
   '\n\n// Renders every card queued this turn,'
 );
 
-const COMBINED_SRC = sanitizeAndErrorSrc + '\n' + sessionSrc + '\n' + proposalCardSrc + '\n' + savedConvSrc;
+// Security hardening: the history transcript now renders assistant text
+// through _claireRenderDraftBlock (escapes model output).
+const draftBlockSrc = extract(
+  'function _claireRenderDraftBlock(msg) {',
+  '\nfunction _claireCopyDraft('
+);
+
+const COMBINED_SRC = sanitizeAndErrorSrc + '\n' + sessionSrc + '\n' + proposalCardSrc + '\n' + draftBlockSrc + '\n' + savedConvSrc;
 
 // ---- in-memory fake Supabase query builder (same shape as the
 // approval-gate test's fake -- duplicated per this project's convention

@@ -39,7 +39,7 @@
 //   404  { error: "Message not found" }   // RC said the id doesn't exist
 //   424  { error: "...", hint: "..." }    // no RC integration configured
 //   429  { error: "...", retryAfter? }    // rate limit (ours) OR RC throttle
-//   502  { error: "...", detail: "..." }  // other RC API failure
+//   502  { error: "...", status? }  // other RC API failure (detail logged server-side)
 
 import { serve } from "https://deno.land/std@0.208.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
@@ -148,7 +148,7 @@ serve(async (req) => {
   const { data: callerData, error: callerErr } = await caller.auth.getUser(jwt);
   if (callerErr) {
     console.error("[auth] getUser failed:", callerErr.message, callerErr);
-    return json(401, { error: "Invalid JWT", detail: callerErr.message });
+    return json(401, { error: "Invalid JWT" });
   }
   if (!callerData.user) return json(401, { error: "Invalid JWT (no user)" });
   const callerAuthId = callerData.user.id;
@@ -156,9 +156,17 @@ serve(async (req) => {
   const admin = createClient(SUPABASE_URL, SERVICE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const userRow = await admin.from("users").select("business_id").eq("id", callerAuthId).maybeSingle();
+  const userRow = await admin.from("users").select("business_id, role").eq("id", callerAuthId).maybeSingle();
   const businessId = userRow.data?.business_id;
   if (!businessId) return json(403, { error: "No tenant for caller" });
+  // Security: the business SMS inbox is a manager-tier feature (Messages
+  // tab). Same role set as send-sms's isManagerTier; employees can't read
+  // (or mark read) the tenant's whole RingCentral message store.
+  const MANAGER_TIER_ROLES = new Set(["owner", "admin", "manager", "dispatcher"]);
+  const callerRole = userRow.data?.role;
+  if (typeof callerRole !== "string" || !MANAGER_TIER_ROLES.has(callerRole)) {
+    return json(403, { error: "Insufficient role" });
+  }
 
   // Rate limit (security audit 3b): 300/hr per user, split check/inc.
   // Tightened from 600/hr — still supports 15 thread-opens-of-20
@@ -269,7 +277,6 @@ serve(async (req) => {
     return json(401, {
       error: "RC token acquisition failed",
       hint:  "Have an owner/admin re-paste a fresh refresh_token or JWT credential in Settings → Phone & SMS.",
-      detail: msg,
     });
   }
 
@@ -291,7 +298,8 @@ serve(async (req) => {
       p_provider:    "ringcentral",
       p_error:       `RC mark-read fetch threw: ${msg}`,
     });
-    return json(502, { error: "RC mark-read failed", detail: msg });
+    console.error("[rc-mark-read] RC mark-read failed:", msg);
+    return json(502, { error: "RC mark-read failed" });
   }
 
   // 404: caller bug (message id doesn't exist for this account).
@@ -315,7 +323,7 @@ serve(async (req) => {
       p_provider:    "ringcentral",
       p_error:       `RC mark-read ${putResp.status}: ${detail.slice(0, 200)}`,
     });
-    return json(502, { error: "RC mark-read failed", status: putResp.status, detail });
+    return json(502, { error: "RC mark-read failed", status: putResp.status });
   }
 
   await admin.rpc("mark_phone_integration_used", {

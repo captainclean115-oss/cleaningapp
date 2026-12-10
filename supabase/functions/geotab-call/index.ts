@@ -247,7 +247,7 @@ serve(async (req) => {
   const { data: callerData, error: callerErr } = await caller.auth.getUser(jwt);
   if (callerErr) {
     console.error("[geotab-call] auth getUser failed:", callerErr.message);
-    return json(401, { error: "Invalid JWT", detail: callerErr.message });
+    return json(401, { error: "Invalid JWT" });
   }
   if (!callerData.user) return json(401, { error: "Invalid JWT (no user)" });
   const callerAuthId = callerData.user.id;
@@ -255,9 +255,17 @@ serve(async (req) => {
   const admin = createClient(SUPABASE_URL, SERVICE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const userRow = await admin.from("users").select("business_id").eq("id", callerAuthId).maybeSingle();
+  const userRow = await admin.from("users").select("business_id, role").eq("id", callerAuthId).maybeSingle();
   const businessId = userRow.data?.business_id as string | undefined;
   if (!businessId) return json(403, { error: "No tenant for caller" });
+  // Security: fleet GPS (every vehicle's live position + trip history) is
+  // an office feature -- Live tab, Hours, Team manager, Staff teams, all in
+  // the manager app (dispatchers included). Employees never call this.
+  const MANAGER_TIER_ROLES = new Set(["owner", "admin", "manager", "dispatcher"]);
+  const callerRole = userRow.data?.role;
+  if (typeof callerRole !== "string" || !MANAGER_TIER_ROLES.has(callerRole)) {
+    return json(403, { error: "Insufficient role" });
+  }
 
   const userRateKey = `user:${callerAuthId}:geotab-call`;
   const USER_LIMIT  = 600;
@@ -317,7 +325,6 @@ serve(async (req) => {
     return json(401, {
       error:  "Geotab authentication failed",
       hint:   "Have an owner/admin re-paste a fresh password in Admin → Fleet Tracking (Geotab).",
-      detail: msg,
     });
   }
 
@@ -334,12 +341,14 @@ serve(async (req) => {
         result = await geotabApiCall(fresh, method, params);
       } catch (retryE) {
         const retryMsg = (retryE as Error).message || String(retryE);
+        console.error("[geotab-call] call failed after re-auth:", retryMsg);
         await admin.rpc("mark_geotab_integration_error", { p_business_id: businessId, p_error: retryMsg });
-        return json(502, { error: "Geotab call failed after re-auth", detail: retryMsg });
+        return json(502, { error: "Geotab call failed after re-auth" });
       }
     } else {
+      console.error("[geotab-call] call failed:", msg);
       await admin.rpc("mark_geotab_integration_error", { p_business_id: businessId, p_error: msg });
-      return json(502, { error: "Geotab call failed", detail: msg });
+      return json(502, { error: "Geotab call failed" });
     }
   }
 
