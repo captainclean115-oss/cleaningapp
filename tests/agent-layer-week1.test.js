@@ -64,6 +64,15 @@ function check(name, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + name); if (!ok
   check('MaidsCore login is done by code and records the result', /agent_get_maidscore_login/.test(browser) && /agent_record_maidscore_login/.test(browser));
   check('browser toolset leaves javascript_exec off', !/javascript_exec"?\s*:\s*\{\s*enabled:\s*true/.test(browser));
 
+  // STOP list enforced at the send layer (both paths), before any bypass.
+  const sms = fs.readFileSync(path.join(root, 'supabase/functions/send-sms/index.ts'), 'utf8');
+  const iStop = sms.indexOf('"is_contact_suppressed"'), iGate = sms.indexOf('if (!allowUnknown && !isManagerTier)');
+  check('send-sms checks STOP list before the contact gate / manager bypass', iStop > 0 && iGate > iStop);
+  check('send-sms STOP check fails closed', /stop\.error\)\s*\{[\s\S]{0,200}return json\(503/.test(sms));
+  const html = fs.readFileSync(path.join(root, 'index.html'), 'utf8');
+  const nat = html.slice(html.indexOf("if (provider === 'native_sms') {"), html.indexOf("window.location.href = 'sms:'"));
+  check('native SMS path checks STOP list before opening the SMS app', /is_contact_suppressed/.test(nat) && /stopRes\.error\) throw/.test(nat));
+
   console.log(fails ? `\n${fails} FAILED` : '\nall passed');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });
