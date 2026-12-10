@@ -15803,6 +15803,28 @@ function prefDayFormat(s) {
   return days.map(function(d){ return PREF_DAY_LABEL[d]; }).join(' · ');
 }
 
+// Exact arrival window stored in preferred_time_window as "HH:MM-HH:MM"
+// (24h). Returns [startMins, endMins] or null for named buckets/junk.
+function prefTimeExactRange(v) {
+  var m = /^(\d{1,2}):(\d{2})-(\d{1,2}):(\d{2})$/.exec(String(v || '').trim());
+  if (!m) return null;
+  var a = (+m[1]) * 60 + (+m[2]), b = (+m[3]) * 60 + (+m[4]);
+  if (a >= b || b > 1440) return null;
+  return [a, b];
+}
+function _prefMinsLabel(mins) {
+  var h = Math.floor(mins / 60), mm = mins % 60;
+  var ap = h >= 12 ? 'PM' : 'AM', h12 = h % 12 === 0 ? 12 : h % 12;
+  return h12 + ':' + (mm < 10 ? '0' : '') + mm + ' ' + ap;
+}
+// One place to turn a stored preferred time into words.
+function prefTimeLabel(v) {
+  if (!v) return '';
+  if (typeof PREF_TIME_LABEL !== 'undefined' && PREF_TIME_LABEL[v]) return PREF_TIME_LABEL[v];
+  var r = prefTimeExactRange(v);
+  return r ? (_prefMinsLabel(r[0]) + '–' + _prefMinsLabel(r[1])) : String(v);
+}
+
 function prefDayPack(arr) {
   if (!arr || !arr.length) return null;
   return arr.join(',');
@@ -16470,7 +16492,7 @@ function render(force) {
           <div class="card-name-row" style="display:flex;align-items:baseline;gap:6px"><div class="card-name" style="flex:1;min-width:0">${name}</div></div>
           <div class="card-sub">${c.city}${c.addr ? ' · ' + c.addr : ''}</div>
           ${c.geocode_status === 'failed' && c.addr ? `<div style="font-size:11px;color:var(--red);margin-top:2px" title="Address could not be geocoded automatically -- GPS/Live Tracking client matching won't work for this client until it's corrected">📍⚠️ Address needs review — couldn't locate this address</div>` : ''}
-          ${(c.pref_day || c.pref_time) ? `<div class="card-pref" style="font-size:11px;color:var(--muted);margin-top:2px">🕐 Prefers ${[prefDayFormat(c.pref_day), c.pref_time ? (PREF_TIME_LABEL[c.pref_time] || c.pref_time) : ''].filter(Boolean).join(' · ')}</div>` : ''}
+          ${(c.pref_day || c.pref_time) ? `<div class="card-pref" style="font-size:11px;color:var(--muted);margin-top:2px">🕐 Prefers ${[prefDayFormat(c.pref_day), c.pref_time ? prefTimeLabel(c.pref_time) : ''].filter(Boolean).join(' · ')}</div>` : ''}
         </div>
         <div class="card-right">
           ${starsHtml}
@@ -18263,7 +18285,7 @@ function renderCal() {
           var isOMS = !!(cl2 && cl2.fc === 'OMS');
           var hasBal = !!(cl2 && (Number(cl2.bal) || 0) > 0);
           var prefDayTxt = cl2 ? prefDayFormat(cl2.pref_day) : '';
-          var prefTimeTxt = cl2 && cl2.pref_time ? (PREF_TIME_LABEL[cl2.pref_time] || cl2.pref_time) : '';
+          var prefTimeTxt = cl2 && cl2.pref_time ? prefTimeLabel(cl2.pref_time) : '';
           var prefLabel = [prefDayTxt, prefTimeTxt].filter(Boolean).join(' · ');
           var omsTextColor = isOMS ? '#FFFFFF' : 'var(--text)';
           var omsMutedColor = isOMS ? 'rgba(255,255,255,0.85)' : 'var(--muted)';
@@ -33242,7 +33264,8 @@ var _SCHED_TIME_WINDOWS = {
   '9_to_12': [540, 720], '10_to_1': [600, 780], '12_to_3': [720, 900], '1_to_4': [780, 960]
 };
 function _pentaSchedTimeWithinWindow(startMins, prefTime) {
-  var range = _SCHED_TIME_WINDOWS[prefTime];
+  var range = _SCHED_TIME_WINDOWS[prefTime]
+    || (typeof prefTimeExactRange === 'function' ? prefTimeExactRange(prefTime) : null);
   if (!range) return true;
   return startMins >= range[0] && startMins <= range[1];
 }
@@ -45228,6 +45251,7 @@ function openClientEdit(clientId) {
           <option value="10_to_1" ${c.pref_time==='10_to_1'?'selected':''}>10am–1pm</option>
           <option value="12_to_3" ${c.pref_time==='12_to_3'?'selected':''}>12pm–3pm</option>
           <option value="1_to_4" ${c.pref_time==='1_to_4'?'selected':''}>1pm–4pm</option>
+          ${prefTimeExactRange(c.pref_time) ? `<option value="${c.pref_time}" selected>Arrival ${prefTimeLabel(c.pref_time)}</option>` : ''}
         </select>
         <label style="display:flex;align-items:center;gap:6px;font-size:12px;color:var(--muted);cursor:pointer;margin-top:6px">
           <input type="checkbox" id="ce-pref-time-hard" ${c.pref_time_is_hard ? 'checked' : ''} style="accent-color:var(--accent)"> Hard constraint
@@ -59932,7 +59956,7 @@ function _renderJobCardContent(j, opts) {
     + (price ? '<div style="background:var(--surface2);border-radius:10px;padding:10px 12px"><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px">Price</div><div style="font-size:18px;font-weight:700;color:var(--green)">' + price + '</div></div>' : '<div></div>')
     + ((c && (c.pref_day || c.pref_time)) ? (
         '<div style="background:var(--surface2);border-radius:10px;padding:10px 12px"><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px">Preferred Day</div><div style="font-size:14px;font-weight:600">' + (c.pref_day && typeof prefDayFormat === 'function' ? prefDayFormat(c.pref_day) : '—') + '</div></div>'
-        + '<div style="background:var(--surface2);border-radius:10px;padding:10px 12px"><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px">Preferred Time</div><div style="font-size:14px;font-weight:600">' + (c.pref_time && typeof PREF_TIME_LABEL !== 'undefined' ? (PREF_TIME_LABEL[c.pref_time] || c.pref_time) : '—') + '</div></div>'
+        + '<div style="background:var(--surface2);border-radius:10px;padding:10px 12px"><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:3px">Preferred Time</div><div style="font-size:14px;font-weight:600">' + (c.pref_time ? (typeof prefTimeLabel === 'function' ? prefTimeLabel(c.pref_time) : c.pref_time) : '—') + '</div></div>'
       ) : '')
     + '</div>'
     + (_canSeeClientContact && perCleanNote ? '<div style="background:rgba(251,191,36,0.12);border:1px solid rgba(251,191,36,0.35);border-radius:10px;padding:12px;margin-bottom:8px"><div style="font-size:10px;color:var(--amber);text-transform:uppercase;letter-spacing:.05em;font-weight:700;margin-bottom:4px">&#9888; Today Note</div><div style="font-size:13px;line-height:1.5;color:var(--text)">' + perCleanNote + '</div></div>' : '')
