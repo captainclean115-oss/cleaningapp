@@ -270,6 +270,24 @@ serve(async (req) => {
     return json(400, { error: "Phone number must contain at least 10 digits" });
   }
 
+  // STOP list (agent layer, mig 138): one do-not-contact list per tenant,
+  // enforced HERE at the send layer so no path -- Claire, a manager, the
+  // allow_unknown_recipient bypass, anything -- can text someone who
+  // said STOP. Fails closed: if the list can't be checked, nothing sends.
+  const stop = await admin.rpc("is_contact_suppressed", {
+    p_business_id: businessId, p_phone: to, p_email: null,
+  });
+  if (stop.error) {
+    console.error("[send-sms] STOP-list check failed:", stop.error.message);
+    return json(503, { error: "Could not check the STOP list; text not sent. Try again in a minute." });
+  }
+  if (stop.data === true) {
+    return json(403, {
+      error: "recipient_on_stop_list",
+      detail: "This number is on the STOP list. It can't be texted unless the owner removes it.",
+    });
+  }
+
   // Phone validation: only allow texting numbers that exist in this
   // tenant's clients (primary OR additional_phones) or employees.
   // Without this, an authenticated user could text any phone number
