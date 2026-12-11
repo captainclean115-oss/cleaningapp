@@ -51,7 +51,7 @@ function makeFakeDom() {
 
 console.log('--- showPortalTab: gated tabs show Coming soon, fetch nothing ---\n');
 {
-  const flagSrc = extract("var PORTAL_TABS_COMING_SOON = ['schedule', 'forms', 'content'];", '\n\nfunction t(key)', 'PORTAL_TABS_COMING_SOON');
+  const flagSrc = extract("var PORTAL_TABS_COMING_SOON = ['forms', 'content'];", '\n\nfunction t(key)', 'PORTAL_TABS_COMING_SOON');
   const showPortalTabSrc = extract('function showPortalTab(tab) {', '\n\n// Back-to-home helper', 'showPortalTab');
   const comingSoonSrc = extract('function _renderPortalComingSoon(tab) {', '\n\n\n// Inline SVG glyphs', '_renderPortalComingSoon');
 
@@ -87,11 +87,11 @@ console.log('--- showPortalTab: gated tabs show Coming soon, fetch nothing ---\n
 
   sandbox.document.getElementById('portal-screen'); // pre-create
   sandbox.showPortalTab('schedule');
-  check('PORTAL_TABS_COMING_SOON includes schedule, forms and content', sandbox.PORTAL_TABS_COMING_SOON, ['schedule', 'forms', 'content']);
-  check('opening the gated "schedule" tab calls NO data-fetch function at all', fetchCalls, []);
-  check('the coming-soon host for schedule is shown', sandbox.document.getElementById('tab-schedule-comingsoon').style.display, 'block');
-  check('the real tab-schedule div stays hidden', sandbox.document.getElementById('tab-schedule').style.display, 'none');
-  check('the coming-soon host actually has rendered text (not left blank)', sandbox.document.getElementById('tab-schedule-comingsoon').innerHTML.indexOf('T:scheduleComingSoon') !== -1, true);
+  // 2026-12-11: Schedule turned ON (Tom needs the team to see it today).
+  check('PORTAL_TABS_COMING_SOON is forms and content only (schedule is live)', sandbox.PORTAL_TABS_COMING_SOON, ['forms', 'content']);
+  check('opening "schedule" renders the real schedule', fetchCalls, ['renderSchedule']);
+  check('the real tab-schedule div is shown', sandbox.document.getElementById('tab-schedule').style.display, 'block');
+  check('the schedule coming-soon host stays hidden', sandbox.document.getElementById('tab-schedule-comingsoon').style.display !== 'block', true);
 
   fetchCalls.length = 0;
   sandbox.showPortalTab('forms');
@@ -116,7 +116,7 @@ console.log('--- showPortalTab: gated tabs show Coming soon, fetch nothing ---\n
 console.log('\n--- renderEmployeeHome: badges hidden for gated tabs, never fetched ---\n');
 {
   const homeSrc = extract('function renderEmployeeHome() {', '\n\n// ═', 'renderEmployeeHome');
-  const flagSrc = extract("var PORTAL_TABS_COMING_SOON = ['schedule', 'forms', 'content'];", '\n\nfunction t(key)', 'PORTAL_TABS_COMING_SOON');
+  const flagSrc = extract("var PORTAL_TABS_COMING_SOON = ['forms', 'content'];", '\n\nfunction t(key)', 'PORTAL_TABS_COMING_SOON');
   let scheduleCountFetched = false, formsCountFetched = false;
   const sandbox = {
     console,
@@ -133,9 +133,8 @@ console.log('\n--- renderEmployeeHome: badges hidden for gated tabs, never fetch
   vm.runInContext(flagSrc, sandbox);
   vm.runInContext(homeSrc, sandbox);
   sandbox.renderEmployeeHome();
-  check('schedule badge count is never fetched while schedule is gated', scheduleCountFetched, false);
+  check('schedule badge shows today\'s job count now that schedule is live', scheduleCountFetched, true);
   check('forms badge count is never fetched while forms is gated', formsCountFetched, false);
-  check('schedule badge is hidden', sandbox.document.getElementById('emp-badge-schedule').style.display, 'none');
   check('forms badge is hidden', sandbox.document.getElementById('emp-badge-forms').style.display, 'none');
   check('chat badge is UNAFFECTED (chat is never gated) and still shows its real count', sandbox.document.getElementById('emp-badge-chat').textContent, '1');
 }
