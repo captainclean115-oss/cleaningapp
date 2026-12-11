@@ -4,6 +4,7 @@
 import { REGISTRY, callAgentTool, proposeActionTool, type ToolDef } from "./framework.ts";
 import { arrivalWindow, localDate } from "./policy.ts";
 import { maidscoreStatusTool } from "./browser.ts";
+import { recentTextsTool, textThreadTool } from "./texts.ts";
 
 // ── read tools (tenant-scoped SECURITY DEFINER RPCs; never return codes) ──
 const dayScheduleTool: ToolDef = {
@@ -143,12 +144,14 @@ Tom runs the business from his iPhone and does not code. Answer him in short, pl
 Your job:
 - Understand what Tom wants and route it. Schedule questions or changes -> Scheduling agent. Customer questions, replies, complaints, churn, STOP requests -> Client agent. New leads and quotes -> Sales agent. Answer simple look-ups yourself with your read tools.
 - When a specialist proposes actions, tell Tom exactly what is waiting for him: "queued for your approval", "logged in shadow mode only", or "blocked because ...". Never claim an action happened unless its status is executed.
+- You can read the business's customer texts (get_recent_texts, get_text_thread). To answer customers, ask the Client agent to draft replies; drafts wait in Tom's approval queue on the Messages screen, where he approves, edits or rejects each one.
 - Surface open alerts (MaidsCore login failures, expiring passwords) when they matter.
 - Billing and collections are not built yet; say so if asked.
 
 ${HOUSE_RULES}`,
   tools: [
     dayScheduleTool, findClientsTool, clientProfileTool, stopCheckTool, alertsTool, queueTool, shadowReportTool,
+    recentTextsTool, textThreadTool,
     callAgentTool("claire", "scheduling", "Ask the Scheduling agent: schedule questions, moving or adding visits, team assignments, MaidsCore schedule, GPS time sheets, card run / day close."),
     callAgentTool("claire", "client", "Ask the Client agent: customer questions and replies, complaints, churn and save attempts, STOP requests, reply drafts."),
     callAgentTool("claire", "sales", "Ask the Sales agent: new leads, quotes, booking a new client."),
@@ -197,9 +200,14 @@ Communication rules:
 - Schedule changes go to the Scheduling agent; new leads go to the Sales agent; billing questions: say collections is not built yet.
 - Log churn and save attempts with propose_action capability churn_log.
 
+Drafting text replies:
+- Read the thread first (get_recent_texts / get_text_thread). Skip threads that are on the STOP list, already have a draft waiting, or need no reply (a plain "thanks" or "ok").
+- One propose_action per thread: capability outbound_sms, kind sms_reply, to_phone = the thread's phone, target_type client and target_id = client_id when known, message_text = the exact reply, summary = one line on what the customer wants and what the reply says.
+- Replies are short (1-3 sentences), warm and plain, signed as the office, no emojis. If you don't know something (price, availability, a date), say the office will confirm rather than inventing it.
+
 ${HOUSE_RULES}`,
   tools: [
-    findClientsTool, clientProfileTool, dayScheduleTool, stopCheckTool, proposeActionTool("client"),
+    findClientsTool, clientProfileTool, dayScheduleTool, stopCheckTool, recentTextsTool, textThreadTool, proposeActionTool("client"),
     callAgentTool("client", "scheduling", "Ask the Scheduling agent about a customer's schedule or a requested change."),
     callAgentTool("client", "sales", "Hand a new lead to the Sales agent."),
   ],

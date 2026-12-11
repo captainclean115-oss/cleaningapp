@@ -73,6 +73,20 @@ function check(name, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + name); if (!ok
   const nat = html.slice(html.indexOf("if (provider === 'native_sms') {"), html.indexOf("window.location.href = 'sms:'"));
   check('native SMS path checks STOP list before opening the SMS app', /is_contact_suppressed/.test(nat) && /stopRes\.error\) throw/.test(nat));
 
+  // Claire's text drafts: read-only texts tool, approval-gated sending.
+  const texts = fs.readFileSync(path.join(root, 'supabase/functions/penta-agents/texts.ts'), 'utf8');
+  check('texts tool only reads (no send-sms call)', !/send-sms/.test(texts) && /rc-inbox/.test(texts));
+  check('texts tool marks STOP-list unknown as listed (fail closed)', /stop !== false/.test(texts));
+  const m140 = fs.readFileSync(path.join(root, 'migrations/140_agent_text_approvals.sql'), 'utf8');
+  check('outbound_sms moves to approval, never live', /SET mode = 'approval'/.test(m140) && !/'live'\s*$/m.test(m140.split('WHEN c.capability')[1] || ''));
+  check('approve_agent_message checks approver role and pending status',
+    /approver_roles/.test(m140) && /status <> 'pending_approval'/.test(m140));
+  const drafts = html.slice(html.indexOf('window.PentaClaireDrafts'), html.indexOf('// ─── _loadInboxViaEdge()'));
+  check('drafts UI sends only after approve_agent_message, through _sendSMS',
+    drafts.indexOf("rpc('approve_agent_message'") > 0 && drafts.indexOf('_sendSMS(') > drafts.indexOf("rpc('approve_agent_message'"));
+  check('drafts UI escapes draft text', /_esc\(p\.message_text/.test(drafts) && /_esc\(a\.summary\)/.test(drafts));
+  check('conversation overlay is opaque', /#rc-conv-section, #staff-conv-section \{[^}]*background: #FFFFFF !important/.test(html));
+
   console.log(fails ? `\n${fails} FAILED` : '\nall passed');
   process.exit(fails ? 1 : 0);
 })().catch((e) => { console.error(e); process.exit(1); });

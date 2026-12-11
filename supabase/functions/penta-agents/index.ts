@@ -103,6 +103,23 @@ Deno.serve(async (req) => {
   if (op === "health") {
     return json(200, { ok: true, model: MODEL, agents: [...REGISTRY.keys()], cloud_browser_connected: getDriver() !== null });
   }
+  if (op === "draft_text_replies") {
+    // Messages screen button: the Client agent reads unanswered texts and
+    // drafts replies. Every draft waits for Tom (approve / edit / reject);
+    // nothing is sent here.
+    const days = Math.max(1, Math.min(7, Number(body.days) || 2));
+    try {
+      const ctx = await loadContext(user.business_id, user.id, "tom", null);
+      const r = await runAgent(ctx, "client",
+        `Tom pressed "Draft replies" on the Messages screen. Read the unanswered customer texts from the last ${days} day(s) ` +
+        `and draft a reply for each one that needs it, following your drafting rules. Then list in one line each what you drafted or skipped and why.`,
+        { trigger: "tom" });
+      return json(200, { run_id: r.runId, reply: r.text, actions: ctx.actions });
+    } catch (e) {
+      console.error("[penta-agents] draft_text_replies failed:", (e as Error).message);
+      return json(500, { error: "Claire could not draft replies right now. Try again in a minute." });
+    }
+  }
   if (op !== "ask") return json(400, { error: "Unknown op" });
 
   const message = String(body.message || "").trim();
