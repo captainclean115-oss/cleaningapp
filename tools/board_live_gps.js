@@ -48,9 +48,9 @@ window.PentaBoardLive = (function () {
       if (!here && mins < MIN_VISIT_MIN) return;
       visits.push({ jobId: job.id, clientName: job.clientName || m.name, inTime: s.inTime, outTime: here ? null : s.outTime, here: here });
     });
-    var left = {}, hereJobId = null;
+    var left = {}, hereJobId = null, hereInTime = null;
     visits.forEach(function (v) {
-      if (v.here) hereJobId = v.jobId;
+      if (v.here) { hereJobId = v.jobId; hereInTime = v.inTime; }
       else if (!left[v.jobId] || v.outTime > left[v.jobId].outTime) left[v.jobId] = { outTime: v.outTime, inTime: v.inTime };
     });
     if (hereJobId) delete left[hereJobId]; // came back to it -- they're there now
@@ -60,7 +60,7 @@ window.PentaBoardLive = (function () {
     var stoppedSince = (!moving && lastStop && !lastStop.outTime && lastStop.inTime) ? lastStop.inTime : null;
     var atOffice = !moving && !!(lastStop && !lastStop.outTime && lastStop.isDepot);
     return {
-      team: team, left: left, hereJobId: moving ? null : hereJobId,
+      team: team, left: left, hereJobId: moving ? null : hereJobId, hereInTime: moving ? null : hereInTime,
       moving: moving, speed: Math.round((status && status.speed) || 0),
       lat: status ? status.latitude : null, lng: status ? status.longitude : null,
       lastContact: lastContact, stale: stale, stoppedSince: stoppedSince, atOffice: atOffice
@@ -80,6 +80,12 @@ window.PentaBoardLive = (function () {
     (trips || []).forEach(function (t) { var id = t.device && t.device.id; if (!id) return; (byDevice[id] = byDevice[id] || []).push(t); });
     var teamNames = _pentaTeamNames();
     var map = await _resolveTeamDeviceMap(devices || [], teamNames, now);
+    var borrowed = {};
+    teamNames.forEach(function (t) { var r = map[t]; if (r && r.device && r.isOverride) borrowed[String(r.device.id)] = t; });
+    teamNames.forEach(function (t) {
+      var r = map[t];
+      if (r && r.device && !r.isOverride && borrowed[String(r.device.id)] && borrowed[String(r.device.id)] !== t) map[t] = null;
+    });
     var teams = {};
     teamNames.forEach(function (team) {
       var r = map[team];
@@ -109,6 +115,26 @@ window.PentaBoardLive = (function () {
 
   function blockFor(jobId) { return document.getElementById('sqjob_' + String(jobId).replace(/['"]/g, '')); }
 
+  // Board geometry (renderCal day timeline): 7a start, 1.5px per minute.
+  var TL_START_MIN = 7 * 60, TL_END_MIN = 21 * 60, PX_PER_MIN = 1.5, MIN_BLOCK_PX = 56;
+  function minsOfDay(d) {
+    var p = new Intl.DateTimeFormat('en-US', { timeZone: tz(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).formatToParts(d);
+    var h = 0, m = 0;
+    p.forEach(function (x) { if (x.type === 'hour') h = parseInt(x.value, 10); if (x.type === 'minute') m = parseInt(x.value, 10); });
+    return h * 60 + m;
+  }
+  // Move a block to the van's real arrive/leave times. Pure display.
+  function placeAtGps(el, inTime, outTime) {
+    if (!el || !inTime) return;
+    var a = Math.max(TL_START_MIN, Math.min(TL_END_MIN, minsOfDay(inTime)));
+    var b = outTime ? Math.max(a, Math.min(TL_END_MIN, minsOfDay(outTime))) : null;
+    var left = (a - TL_START_MIN) * PX_PER_MIN;
+    var width = b !== null ? Math.max((b - a) * PX_PER_MIN, MIN_BLOCK_PX) : parseFloat(el.style.width) || MIN_BLOCK_PX;
+    var maxW = (TL_END_MIN - TL_START_MIN) * PX_PER_MIN - left;
+    el.style.left = left + 'px';
+    el.style.width = Math.min(width, maxW) + 'px';
+  }
+
   function paint() {
     if (!cache || !boardShowsToday()) return;
     document.querySelectorAll('#cal-body .board-live-car').forEach(function (el) { el.remove(); });
@@ -129,9 +155,16 @@ window.PentaBoardLive = (function () {
           var tl = el.querySelector('.sqjob-time');
           var gpsTxt = '✓ ' + (l.inTime ? fmtTime(l.inTime) + ' – ' : 'left ') + fmtTime(l.outTime);
           if (tl) { tl.textContent = gpsTxt; tl.classList.add('board-live-gps-time'); tl.title = 'Actual times from the van GPS (arrived – left)'; }
+          placeAtGps(el, l.inTime, l.outTime);
         }
-        if (info.hereJobId === j.id) el.classList.add('board-live-here');
+        if (info.hereJobId === j.id) {
+          el.classList.add('board-live-here');
+          placeAtGps(el, info.hereInTime, null);
+          var tlh = el.querySelector('.sqjob-time');
+          if (tlh && info.hereInTime) { tlh.textContent = '▶ Arrived ' + fmtTime(info.hereInTime); tlh.classList.add('board-live-gps-time'); }
+        }
       });
+      if (Object.keys(info.left).length || info.hereJobId) row.querySelectorAll('.drive-tag').forEach(function (t) { t.remove(); });
       // Where the car goes.
       var x = null, hereIdx = -1;
       if (info.hereJobId) {
@@ -241,6 +274,7 @@ window.PentaBoardLive = (function () {
     st.textContent =
       '#cal-body .board-live-left{opacity:.55!important;filter:saturate(.35)}'
       + '#cal-body .board-live-left .board-live-gps-time{color:#15803d!important;font-weight:700}'
+      + '#cal-body .board-live-here .board-live-gps-time{color:#15803d!important;font-weight:700}'
       + '#cal-body .board-live-here{box-shadow:0 0 0 2px #16a34a}'
       + '#cal-body .board-live-car{position:absolute;bottom:0;transform:translateX(-50%);z-index:6;width:40px;height:40px;border:none;background:none;font-size:28px;line-height:40px;text-align:center;padding:0;cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35));-webkit-tap-highlight-color:transparent}'
       + '#cal-body .board-live-car.moving{animation:boardLiveBob 1.2s ease-in-out infinite}'

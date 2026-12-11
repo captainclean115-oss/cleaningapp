@@ -30,6 +30,9 @@ check('hook runs after board render',
   /innerHTML = stripHtml \+ bodyHtml;\n[^\n]*\n\s*try \{ if \(window\.PentaBoardLive\) window\.PentaBoardLive\.afterRender\(\);/.test(src), true);
 check('finished card shows GPS arrived-left times', /tl\.textContent = gpsTxt/.test(mod) && /fmtTime\(l\.inTime\) \+ ' – '/.test(mod), true);
 check('board time line is tagged for the overlay', src.includes('<div class="sqjob-time" style="font-size:11px;color:\'+(isCancelled'), true);
+check('finished houses move to real GPS times', /placeAtGps\(el, l\.inTime, l\.outTime\)/.test(mod), true);
+check('board geometry matches renderCal (7a, 1.5px/min)', /TL_START_MIN = 7 \* 60, TL_END_MIN = 21 \* 60, PX_PER_MIN = 1\.5/.test(mod) && src.includes('var TL_START = 7 * 60;\n      var TL_END = 21 * 60;\n      var PX_PER_MIN = 1.5;'), true);
+check('borrowed van: override team keeps it, usual team lets go', /r\.isOverride\) borrowed\[/.test(mod) && /!r\.isOverride && borrowed\[String\(r\.device\.id\)\]/.test(mod), true);
 check('car tap does not start a drag', /\['touchstart', 'mousedown'\]\.forEach[\s\S]{0,120}stopPropagation/.test(mod), true);
 
 const ctx = {
