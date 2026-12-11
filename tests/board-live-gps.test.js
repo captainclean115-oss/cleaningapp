@@ -28,6 +28,8 @@ check('does not touch job.done/status', /\.(done|status)\s*=/.test(mod), false);
 check('managers only', /owner'.*admin'.*manager'/.test(mod.replace(/\n/g, ' ')), true);
 check('hook runs after board render',
   /innerHTML = stripHtml \+ bodyHtml;\n[^\n]*\n\s*try \{ if \(window\.PentaBoardLive\) window\.PentaBoardLive\.afterRender\(\);/.test(src), true);
+check('finished card shows GPS arrived-left times', /tl\.textContent = gpsTxt/.test(mod) && /fmtTime\(l\.inTime\) \+ ' – '/.test(mod), true);
+check('board time line is tagged for the overlay', src.includes('<div class="sqjob-time" style="font-size:11px;color:\'+(isCancelled'), true);
 check('car tap does not start a drag', /\['touchstart', 'mousedown'\]\.forEach[\s\S]{0,120}stopPropagation/.test(mod), true);
 
 const ctx = {
