@@ -198,5 +198,14 @@ console.log('\n--- Handbook signature reachability (flagged, not silently fixed)
   check('renderHandbook/checkExistingSignature are still only invoked from the forms branch (handbook has no independent entry point) -- see PR description for the flagged tradeoff', /renderHandbook\(\)/.test(formsBranch) && /checkExistingSignature\(\)/.test(formsBranch), true);
 }
 
+console.log('\n--- On My Way: button stays, never texts (Tom 2026-12-11) ---\n');
+{
+  const omw = src.slice(src.indexOf('var ON_MY_WAY_TEXTS_ENABLED'), src.indexOf('var ON_MY_WAY_TEXTS_ENABLED') + 600);
+  check('On My Way texting switch is off', /var ON_MY_WAY_TEXTS_ENABLED = false;/.test(src), true);
+  check('sendOnMyWay returns before any SMS code when the switch is off',
+    omw.indexOf('if (!ON_MY_WAY_TEXTS_ENABLED)') !== -1 && omw.indexOf('return;') < omw.indexOf('_sendSMS') || omw.indexOf('_sendSMS') === -1, true);
+  check('the On My Way button is still on the job card', /onclick="sendOnMyWay\(/.test(src), true);
+}
+
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail > 0 ? 1 : 0);
