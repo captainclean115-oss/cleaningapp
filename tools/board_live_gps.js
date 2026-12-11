@@ -126,12 +126,9 @@ window.PentaBoardLive = (function () {
         if (l) {
           lastLeftIdx = idx;
           el.classList.add('board-live-left');
-          if (!el.querySelector('.board-live-left-tag')) {
-            var tag = document.createElement('span');
-            tag.className = 'board-live-left-tag';
-            tag.textContent = 'Left ' + fmtTime(l.outTime);
-            el.appendChild(tag);
-          }
+          var tl = el.querySelector('.sqjob-time');
+          var gpsTxt = '✓ ' + (l.inTime ? fmtTime(l.inTime) + ' – ' : 'left ') + fmtTime(l.outTime);
+          if (tl) { tl.textContent = gpsTxt; tl.classList.add('board-live-gps-time'); tl.title = 'Actual times from the van GPS (arrived – left)'; }
         }
         if (info.hereJobId === j.id) el.classList.add('board-live-here');
       });
@@ -242,8 +239,8 @@ window.PentaBoardLive = (function () {
     var st = document.createElement('style');
     st.id = 'board-live-css';
     st.textContent =
-      '#cal-body .board-live-left{opacity:.38!important;filter:saturate(.35)}'
-      + '#cal-body .board-live-left-tag{position:absolute;top:-8px;right:16px;background:#16a34a;color:#fff;font-size:9px;font-weight:700;padding:1px 5px;border-radius:8px;white-space:nowrap;z-index:2;pointer-events:none}'
+      '#cal-body .board-live-left{opacity:.55!important;filter:saturate(.35)}'
+      + '#cal-body .board-live-left .board-live-gps-time{color:#15803d!important;font-weight:700}'
       + '#cal-body .board-live-here{box-shadow:0 0 0 2px #16a34a}'
       + '#cal-body .board-live-car{position:absolute;bottom:0;transform:translateX(-50%);z-index:6;width:40px;height:40px;border:none;background:none;font-size:28px;line-height:40px;text-align:center;padding:0;cursor:pointer;filter:drop-shadow(0 1px 2px rgba(0,0,0,.35));-webkit-tap-highlight-color:transparent}'
       + '#cal-body .board-live-car.moving{animation:boardLiveBob 1.2s ease-in-out infinite}'
