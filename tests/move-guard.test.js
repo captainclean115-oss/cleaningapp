@@ -1,0 +1,71 @@
+// Move safeguard: warns before a move breaks a client's preferred
+// team/time/day or changes a time she was already told.
+// Run with: node tests/move-guard.test.js
+const fs = require('fs');
+const vm = require('vm');
+const path = require('path');
+const src = fs.readFileSync(path.join(__dirname, '..', 'index.html'), 'utf8');
+let pass = 0, fail = 0;
+function check(label, actual, expected) {
+  const ok = JSON.stringify(actual) === JSON.stringify(expected);
+  if (ok) { pass++; console.log('  ok   ' + label); }
+  else { fail++; console.log('  FAIL ' + label + ' -- expected ' + JSON.stringify(expected) + ', got ' + JSON.stringify(actual)); }
+}
+const s = src.indexOf('window.PentaMoveGuard = (function () {');
+const e = src.indexOf('async function saveJob() {', s);
+check('module present', s > -1 && e > s, true);
+const mod = src.slice(s, e);
+
+// Structural guarantees.
+check('drag hook runs before saving', /Move safeguard: check the client's preferences[\s\S]{0,1600}var _movedTeam = _dragJob\.team;[\s\S]{0,200}saveJobs\(\);/.test(src), true);
+check('drag cancel restores the original slot', /_gDecision\.action === 'cancel'\) \{\n\s*_gJob\.team = _dragOrigTeam; _gJob\.time = _dragOrigTime;/.test(src), true);
+check('edit form hook returns without saving on cancel', /if \(_gRes\.action === 'cancel'\) return; \/\/ keep the form open/.test(src), true);
+check('texting goes through _sendSMS (STOP list) only after Send', /data-send[\s\S]*await _sendSMS\(client\.ph, txt/.test(mod) && !/_sendSMS\(/.test(mod.split('function openText')[0]), true);
+check('no direct job writes inside the module', /_pentaJobWrite|\.update\(|\.insert\(|\.rpc\(/.test(mod), false);
+check('fails open (never blocks a move on an error)', /review failed; not blocking the move[\s\S]{0,60}action: 'proceed'/.test(mod), true);
+
+const ctx = { window: {}, console, document: {}, setTimeout, Promise, Date };
+ctx.prefDayParse = (s) => String(s || '').split(',').filter(Boolean);
+ctx.prefTimeLabel = (v) => ({ morning: 'Morning', '9_to_12': '9am–12pm' }[v] || v);
+ctx.prefTimeExactRange = () => null;
+vm.createContext(ctx);
+vm.runInContext(mod, ctx);
+const G = ctx.window.PentaMoveGuard;
+
+// 2026-12-15 is a Tuesday.
+const works = { 'B3|2026-12-15': true, 'B3|2026-12-16': true, 'B1|2026-12-15': true };
+const c = (o) => Object.assign({ fn: 'Ann', ln: 'Lee', pref_team_is_hard: false, pref_time_is_hard: false, pref_day_is_hard: false }, o);
+const cx = (team) => ({ prefTeamName: team, todayIso: '2026-12-12', teamWorks: (t, d) => !!works[t + '|' + d] });
+
+// Moved off her team (B3 works today) -> suggest putting her back on B3.
+let r = G.evaluate({ team: 'B1', time: '10:00', date: '2026-12-15' }, { team: 'B3', time: '10:00', date: '2026-12-15' }, c({ pref_team_id: 'x' }), cx('B3'));
+check('team issue flagged', r.issues.map(i => i.kind), ['team']);
+check('suggest her team same day', r.suggestions[0] && r.suggestions[0].patch, { team: 'B3', time: '10:00', flexible: false });
+
+// Her team is off today -> suggest the nearest day on her day+team.
+r = G.evaluate({ team: 'B1', time: '10:00', date: '2026-12-17' }, { team: 'B3', time: '10:00', date: '2026-12-17' }, c({ pref_team_id: 'x', pref_day: 'wed' }), cx('B3'));
+check('suggest moving to her day with her team', r.suggestions.map(x => x.patch.date), ['2026-12-16']);
+
+// Time outside her window -> snap to the window.
+r = G.evaluate({ team: 'B3', time: '13:30', date: '2026-12-15' }, { team: 'B3', time: '09:00', date: '2026-12-15' }, c({ pref_time: '9_to_12', pref_time_is_hard: true }), cx(null));
+check('time issue flagged as strict', r.issues.map(i => [i.kind, i.hard]), [['time', true]]);
+check('suggest a time in her window', r.suggestions[0].patch.time, '12:00');
+
+// Moving within her preferences -> nothing to warn about.
+r = G.evaluate({ team: 'B3', time: '10:30', date: '2026-12-15' }, { team: 'B3', time: '09:00', date: '2026-12-15' }, c({ pref_team_id: 'x', pref_time: 'morning' }), cx('B3'));
+check('clean move: no issues', r.issues.length, 0);
+
+// Already told the time by the office.
+const now = new Date();
+const recs = [
+  { direction: 'Outbound', to: [{ phoneNumber: '+17815551234' }], creationTime: new Date(now - 2 * 864e5).toISOString(), subject: 'Hi Ann, we will arrive between 9-11am Tuesday' },
+  { direction: 'Outbound', to: [{ phoneNumber: '+17815551234' }], creationTime: new Date(now - 30 * 864e5).toISOString(), subject: 'See you at 10am' },
+  { direction: 'Inbound', from: { phoneNumber: '+17815551234' }, to: [{ phoneNumber: '+17815550000' }], creationTime: new Date(now - 864e5).toISOString(), subject: 'ok 10am' },
+];
+const hit = G._findOfficeNotice(recs, '781-555-1234', '2026-12-15', now);
+check('finds the recent office text with a time', hit && hit.subject.slice(0, 6), 'Hi Ann');
+check('ignores old texts and other numbers', G._findOfficeNotice(recs, '617-555-0000', '2026-12-15', now), null);
+check('ask-text uses a ±1h arrival window', /arrival between 9am–11am/.test(G._askText({ fn: 'Ann' }, { date: '2026-12-15', time: '10:00' })), true);
+
+console.log('\n' + pass + ' passed, ' + fail + ' failed');
+process.exit(fail ? 1 : 0);
