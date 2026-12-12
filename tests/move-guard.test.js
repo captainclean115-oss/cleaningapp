@@ -67,5 +67,33 @@ check('finds the recent office text with a time', hit && hit.subject.slice(0, 6)
 check('ignores old texts and other numbers', G._findOfficeNotice(recs, '617-555-0000', '2026-12-15', now), null);
 check('ask-text uses a ±1h arrival window', /arrival between 9am–11am/.test(G._askText({ fn: 'Ann' }, { date: '2026-12-15', time: '10:00' })), true);
 
-console.log('\n' + pass + ' passed, ' + fail + ' failed');
-process.exit(fail ? 1 : 0);
+// ---- Every other way a cleaning gets moved (part 2) ----
+const nudge = src.slice(src.indexOf('async function nudgeJobTime('), src.indexOf('function _renderJobCardContent('));
+check('+/-15 buttons ask before writing', /PentaMoveGuard\.review\([\s\S]*onlyNew: true[\s\S]*if \(_nRes\.action === 'cancel'\) return;[\s\S]*_pentaJobWrite/.test(nudge) && nudge.indexOf('PentaMoveGuard') < nudge.indexOf("_pentaJobWrite('update', { id: jobId, patch: { time: j.time"), true);
+const claire = src.slice(src.indexOf("} else if (name === 'move_clean') {"), src.indexOf("} else if (name === 'employee_day_off') {"));
+check('Claire move asks before changing the job', claire.indexOf('PentaMoveGuard.review') > -1 && claire.indexOf('PentaMoveGuard.review') < claire.indexOf('job2.date = toDate'), true);
+check('Claire cancel leaves it and tells you', /_cgRes\.action === 'cancel'[\s\S]{0,300}where it was[\s\S]{0,200}return;/.test(claire), true);
+const _fs = src.indexOf('async function _executeFormSuggestion(');
+const form = src.slice(_fs, src.indexOf('\nfunction getEmployeeTeam(', _fs));
+check('coverage moves reviewed as a batch first', form.indexOf('reviewBatch') > -1 && form.indexOf('reviewBatch') < form.indexOf('j.team = mv.to_team'), true);
+const reas = src.slice(src.indexOf('async function reassignClientTeamGoingForward('), src.indexOf('async function saveClientEdit('));
+check('profile team change reviewed before any write', reas.indexOf('reviewBatch') > -1 && reas.indexOf('reviewBatch') < reas.indexOf("PentaClients.setField(clientId, 'team'"), true);
+check('profile team change cancel writes nothing', /_rgRes\.action === 'cancel'[\s\S]{0,200}return \{ touchedCount: 0, cancelled: true \}/.test(reas), true);
+const recalc = src.slice(src.indexOf('async function recalcTeamTimes('), src.indexOf('// ── SCHEDULE MAP ──'));
+check('auto-shifted times trigger a heads-up (both passes)', (recalc.match(/_mgAfterShift\(\);/g) || []).length, 2);
+
+// reviewBatch / afterShift behaviour (no document needed when nothing is wrong).
+ctx.PentaClients = { getClient: (id) => ({ a: c({ id: 'a', pref_time: '9_to_12' }), b: c({ id: 'b', fn: 'Bo' }) }[id]) };
+ctx.jobs = [];
+(async () => {
+  const okRes = await G.reviewBatch([{ job: { id: 1, clientId: 'b', team: 'B1', time: '10:00', date: '2026-12-15' }, orig: { team: 'B3', time: '10:00', date: '2026-12-15' } }], 't');
+  check('batch with no preference problems just proceeds', okRes.action, 'proceed');
+  let shown = null;
+  ctx.document = { getElementById: () => null, createElement: () => ({ style: {}, addEventListener() {}, set innerHTML(h) { shown = h; } }), body: { appendChild() {} } };
+  await G.afterShift([{ job: { id: 2, clientId: 'b', team: 'B1', time: '13:00', date: '2099-01-01' }, origTime: '12:00' }]);
+  check('shift with no window and no notice: no sheet', shown, null);
+  await G.afterShift([{ job: { id: 3, clientId: 'a', team: 'B1', time: '12:45', date: '2099-01-01' }, origTime: '11:30' }]);
+  check('shift out of her window: heads-up shown', !!(shown && /Heads up/.test(shown) && /Ann/.test(shown)), true);
+  console.log('\n' + pass + ' passed, ' + fail + ' failed');
+  process.exit(fail ? 1 : 0);
+})();

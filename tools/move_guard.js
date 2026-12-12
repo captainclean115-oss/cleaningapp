@@ -212,16 +212,26 @@ window.PentaMoveGuard = (function () {
   }
 
   // Returns a Promise of { action: 'proceed' | 'cancel' | 'apply', patch?, textAfter? }.
-  async function review(job, orig) {
+  // Small repeated nudges (the +/-15 buttons): once Tom says "move anyway"
+  // for a cleaning, don't ask again for it this session.
+  var nudgeOk = {};
+  async function review(job, orig, opts) {
+    opts = opts || {};
     try {
+      if (opts.onlyNew && nudgeOk[job.id]) return { action: 'proceed' };
       var client = (typeof PentaClients !== 'undefined' && PentaClients.getClient) ? PentaClients.getClient(job.clientId) : null;
       if (!client) return { action: 'proceed' };
       var ev = evaluate(job, orig, client, ctxFor(client));
+      if (opts.onlyNew) {
+        // Already outside her window before this nudge? Not news.
+        var w = timeWindow(client.pref_time), om = toMins(orig.time);
+        if (w && om != null && (om < w[0] || om > w[1])) ev.issues = ev.issues.filter(function (x) { return x.kind !== 'time'; });
+      }
       var notice = null;
       try { notice = await noticeIssue(job, orig, client); } catch (e) { notice = null; }
       if (notice) ev.issues.push(notice);
       if (!ev.issues.length) return { action: 'proceed' };
-      return await new Promise(function (resolve) {
+      var decided = await new Promise(function (resolve) {
         var hard = ev.issues.some(function (i) { return i.hard; });
         var html = '<div style="font-size:18px;font-weight:700;margin-bottom:4px">' + (hard ? '⚠️ ' : '') + 'Check this move</div>'
           + '<div style="font-size:13px;color:#6b7280;margin-bottom:12px">' + esc(client.fn + ' ' + (client.ln || '')) + ' → ' + esc(job.team || '') + ', ' + esc(dayLabel(job.date)) + (job.time ? ', ' + minsLabel(toMins(job.time)) : '') + '</div>'
@@ -248,12 +258,111 @@ window.PentaMoveGuard = (function () {
           else if (t.hasAttribute('data-cancel')) { close(); resolve({ action: 'cancel' }); }
         });
       });
+      if (opts.onlyNew && decided.action !== 'cancel') nudgeOk[job.id] = true;
+      return decided;
     } catch (e) {
       console.warn('[PentaMoveGuard] review failed; not blocking the move', e);
       return { action: 'proceed' };
     }
   }
 
-  return { review: review, evaluate: evaluate, _findOfficeNotice: findOfficeNotice, _askText: askText };
+  // ---- Several cleanings at once (coverage moves, team change going
+  // forward). One sheet; Move anyway / Cancel. ----
+  async function reviewBatch(items, title) {
+    try {
+      var blocks = [];
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        var client = (typeof PentaClients !== 'undefined' && PentaClients.getClient) ? PentaClients.getClient(it.job.clientId) : null;
+        if (!client) continue;
+        var ev = evaluate(it.job, it.orig, client, ctxFor(client));
+        var n = null;
+        try { n = await noticeIssue(it.job, it.orig, client); } catch (e) { n = null; }
+        if (n) ev.issues.push(n);
+        if (ev.issues.length) blocks.push({ client: client, job: it.job, issues: ev.issues });
+      }
+      if (!blocks.length) return { action: 'proceed' };
+      // One block per client (a team change going forward touches many dates).
+      var seen = {}, merged = [];
+      blocks.forEach(function (b) {
+        var k = b.client.id;
+        if (!seen[k]) { seen[k] = { client: b.client, dates: [], issues: [], texts: {} }; merged.push(seen[k]); }
+        seen[k].dates.push(b.job.date);
+        b.issues.forEach(function (x) { if (!seen[k].texts[x.text]) { seen[k].texts[x.text] = 1; seen[k].issues.push(x); } });
+      });
+      return await new Promise(function (resolve) {
+        var html = '<div style="font-size:18px;font-weight:700;margin-bottom:4px">⚠️ ' + esc(title || 'Check these moves') + '</div>'
+          + '<div style="font-size:13px;color:#6b7280;margin-bottom:12px">' + merged.length + ' client' + (merged.length === 1 ? '' : 's') + ' would be moved away from what they prefer.</div>'
+          + merged.map(function (m) {
+            return '<div style="border:1px solid #e5e7eb;border-radius:12px;padding:10px;margin-bottom:8px">'
+              + '<div style="font-weight:700;font-size:14px;margin-bottom:4px">' + esc(m.client.fn + ' ' + (m.client.ln || '')) + ' <span style="font-weight:400;color:#6b7280">· ' + m.dates.length + ' cleaning' + (m.dates.length === 1 ? '' : 's') + ', first ' + esc(dayLabel(m.dates.sort()[0])) + '</span></div>'
+              + m.issues.map(function (x) { return '<div style="font-size:13px;line-height:1.35;margin-top:2px">' + (x.kind === 'notice' ? '💬 ' : x.kind === 'team' ? '👥 ' : x.kind === 'day' ? '📅 ' : '🕐 ') + esc(x.text) + (x.hard && x.kind !== 'notice' ? ' <b>(strict)</b>' : '') + '</div>'; }).join('')
+              + '</div>';
+          }).join('')
+          + '<button type="button" data-override style="' + BTN + 'background:#111;color:#fff;margin-top:6px">Move anyway (override)</button>'
+          + '<button type="button" data-cancel style="' + BTN + 'background:#f3f4f6;color:#b91c1c">Cancel, don’t move them</button>';
+        var o = sheet(html);
+        o.addEventListener('click', function (e) {
+          var t = e.target.closest ? e.target.closest('button') : e.target;
+          if (e.target === o) { close(); resolve({ action: 'cancel' }); return; }
+          if (!t) return;
+          if (t.hasAttribute('data-override')) { close(); resolve({ action: 'proceed' }); }
+          else if (t.hasAttribute('data-cancel')) { close(); resolve({ action: 'cancel' }); }
+        });
+      });
+    } catch (e) {
+      console.warn('[PentaMoveGuard] batch review failed; not blocking', e);
+      return { action: 'proceed' };
+    }
+  }
+
+  // ---- Times Penta shifted on its own (drive-time cascade after a move,
+  // crew changes). Can't be "cancelled" -- it's a heads-up listing only
+  // the clients it matters for: newly outside their time window, or told
+  // a time already and shifted 30+ minutes. Each row can text her. ----
+  var SHIFT_NOTICE_MIN = 30;
+  async function afterShift(items) {
+    try {
+      var rows = [];
+      for (var i = 0; i < items.length; i++) {
+        var it = items[i];
+        if (!it.job || !it.origTime || it.job.time === it.origTime) continue;
+        var client = (typeof PentaClients !== 'undefined' && PentaClients.getClient) ? PentaClients.getClient(it.job.clientId) : null;
+        if (!client) continue;
+        var oldM = toMins(it.origTime), newM = toMins(it.job.time);
+        var win = timeWindow(client.pref_time);
+        var wasIn = !win || (oldM >= win[0] && oldM <= win[1]);
+        var nowOut = !!(win && (newM < win[0] || newM > win[1]));
+        var why = [];
+        if (wasIn && nowOut) why.push('prefers ' + prefLabelTime(client.pref_time) + (client.pref_time_is_hard ? ' (strict)' : ''));
+        if (Math.abs(newM - oldM) >= SHIFT_NOTICE_MIN) {
+          var n = null;
+          try { n = await noticeIssue(it.job, { team: it.job.team, time: it.origTime, date: it.job.date }, client); } catch (e) { n = null; }
+          if (n) why.push('was already told the old time');
+        }
+        if (why.length) rows.push({ client: client, job: it.job, oldM: oldM, newM: newM, why: why });
+      }
+      if (!rows.length) return;
+      var html = '<div style="font-size:18px;font-weight:700;margin-bottom:4px">Heads up: other times changed</div>'
+        + '<div style="font-size:13px;color:#6b7280;margin-bottom:12px">Penta shifted these to fit drive time. They’re already saved.</div>'
+        + rows.map(function (r, i) {
+          return '<div style="border:1px solid #e5e7eb;border-radius:12px;padding:10px;margin-bottom:8px">'
+            + '<div style="font-weight:700;font-size:14px">' + esc(r.client.fn + ' ' + (r.client.ln || '')) + ' <span style="font-weight:400;color:#6b7280">· ' + esc(r.job.team || '') + ', ' + esc(dayLabel(r.job.date)) + '</span></div>'
+            + '<div style="font-size:14px;margin:2px 0">' + minsLabel(r.oldM) + ' → <b>' + minsLabel(r.newM) + '</b></div>'
+            + '<div style="font-size:13px;color:#92400e">' + esc(r.why.join(' · ')) + '</div>'
+            + (r.client.ph ? '<button type="button" data-text="' + i + '" style="' + BTN + 'background:#eff6ff;color:#1e40af;margin:8px 0 0;padding:10px">💬 Text her the new time</button>' : '')
+            + '</div>';
+        }).join('')
+        + '<button type="button" data-close style="' + BTN + 'background:#111;color:#fff;margin-top:6px">OK</button>';
+      var o = sheet(html);
+      o.addEventListener('click', function (e) {
+        var t = e.target.closest ? e.target.closest('button') : e.target;
+        if (e.target === o || (t && t.hasAttribute('data-close'))) { close(); return; }
+        if (t && t.hasAttribute('data-text')) { var r = rows[+t.getAttribute('data-text')]; close(); openText(r.client, newTimeText(r.client, r.job), 'time already changed'); }
+      });
+    } catch (e) { console.warn('[PentaMoveGuard] afterShift failed', e); }
+  }
+
+  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, evaluate: evaluate, _findOfficeNotice: findOfficeNotice, _askText: askText };
 })();
 
