@@ -14,6 +14,30 @@ window.PentaBoardLive = (function () {
   var TICK_MS = 120 * 1000;        // auto refresh while the board is open
   var STALE_MIN = 20;              // no GPS ping this long = "no signal"
   var cache = null;                // { at, dayKey, teams: {team: info} }
+  var STORE_KEY = 'penta_board_live_v1';
+  var DATE_FIELDS = ['hereInTime', 'lastContact', 'stoppedSince'];
+  function saveStore(c) {
+    try { localStorage.setItem(STORE_KEY, JSON.stringify(c)); } catch (e) {}
+  }
+  function loadStore() {
+    try {
+      var c = JSON.parse(localStorage.getItem(STORE_KEY) || 'null');
+      if (!c || !c.teams) return null;
+      Object.keys(c.teams).forEach(function (t) {
+        var i = c.teams[t];
+        DATE_FIELDS.forEach(function (f) { if (i[f]) i[f] = new Date(i[f]); });
+        Object.keys(i.left || {}).forEach(function (j) {
+          var l = i.left[j];
+          if (l.inTime) l.inTime = new Date(l.inTime);
+          if (l.outTime) l.outTime = new Date(l.outTime);
+        });
+      });
+      return c;
+    } catch (e) { return null; }
+  }
+  function signature(c) { try { return JSON.stringify(c && c.teams); } catch (e) { return String(Math.random()); } }
+  var lastPaintedSig = null;
+  var firstFetchTimer = null;
   var inFlight = null;
   var disabledUntil = 0;
   var timer = null;
@@ -69,13 +93,16 @@ window.PentaBoardLive = (function () {
 
   async function fetchAll() {
     var now = new Date();
-    var devices = await _geotabCall('Get', { typeName: 'Device', resultsLimit: 50 });
-    var statuses = await _geotabCall('Get', { typeName: 'DeviceStatusInfo', resultsLimit: 100 });
-    var statusMap = {};
-    (statuses || []).forEach(function (s) { if (s && s.device) statusMap[s.device.id] = s; });
     var p = _bizTodayParts(tz());
     var from = _bizWallClockToUtc(p.y, p.m, p.d, 0, 0, 0, tz());
-    var trips = await _geotabCall('Get', { typeName: 'Trip', search: { fromDate: from.toISOString(), toDate: now.toISOString(), includeOverlappedTrips: true }, resultsLimit: 500 });
+    var got = await Promise.all([
+      _geotabCall('Get', { typeName: 'Device', resultsLimit: 50 }),
+      _geotabCall('Get', { typeName: 'DeviceStatusInfo', resultsLimit: 100 }),
+      _geotabCall('Get', { typeName: 'Trip', search: { fromDate: from.toISOString(), toDate: now.toISOString(), includeOverlappedTrips: true }, resultsLimit: 500 })
+    ]);
+    var devices = got[0], statuses = got[1], trips = got[2];
+    var statusMap = {};
+    (statuses || []).forEach(function (s) { if (s && s.device) statusMap[s.device.id] = s; });
     var byDevice = {};
     (trips || []).forEach(function (t) { var id = t.device && t.device.id; if (!id) return; (byDevice[id] = byDevice[id] || []).push(t); });
     var teamNames = _pentaTeamNames();
@@ -101,7 +128,7 @@ window.PentaBoardLive = (function () {
     if (!canUse() || Date.now() < disabledUntil) return Promise.resolve(null);
     if (!force && cache && cache.dayKey === todayKey() && Date.now() - cache.at < REFRESH_MS) return Promise.resolve(cache);
     if (inFlight) return inFlight;
-    inFlight = fetchAll().then(function (c) { cache = c; return c; }).catch(function (e) {
+    inFlight = fetchAll().then(function (c) { cache = c; saveStore(c); return c; }).catch(function (e) {
       console.warn('[PentaBoardLive] GPS load failed', e);
       if (e && /not configured|integration|no active session/i.test(e.message || '')) disabledUntil = Date.now() + 10 * 60 * 1000;
       return null;
@@ -255,15 +282,33 @@ window.PentaBoardLive = (function () {
     }
   }
 
+  // Repaint only when the GPS picture actually changed.
+  function paintIfChanged() {
+    var sig = signature(cache);
+    if (sig === lastPaintedSig) return;
+    paint();
+    lastPaintedSig = sig;
+  }
+
   function tick() {
     if (document.hidden || !boardShowsToday() || !document.getElementById('tl-main-scroll')) return;
-    refresh(true).then(paint);
+    refresh(true).then(paintIfChanged);
   }
 
   function afterRender() {
     if (!canUse() || !boardShowsToday()) return;
-    if (cache && cache.dayKey === todayKey()) paint();
-    refresh(false).then(paint);
+    if (!cache) { var stored = loadStore(); if (stored && stored.dayKey === todayKey()) cache = stored; }
+    // The board was just rebuilt: put houses + cars back right away, in
+    // the same frame, so nothing hops.
+    if (cache && cache.dayKey === todayKey()) { paint(); lastPaintedSig = signature(cache); }
+    var fresh = cache && cache.dayKey === todayKey() && Date.now() - cache.at < REFRESH_MS;
+    if (!fresh && !firstFetchTimer && !inFlight) {
+      // Let the board finish loading before hitting the GPS service.
+      firstFetchTimer = setTimeout(function () {
+        firstFetchTimer = null;
+        refresh(false).then(function () { if (boardShowsToday()) paintIfChanged(); });
+      }, 1500);
+    }
     if (!timer) timer = setInterval(tick, TICK_MS);
   }
 
