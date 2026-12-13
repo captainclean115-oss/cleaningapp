@@ -263,9 +263,11 @@ window.PentaMoveGuard = (function () {
     return _nextIdx[clientId] || null;
   }
 
-  // ---- Record a break so it counts against her client health score ----
+  // ---- Record the decision for the client health score ----
   // okayed=false: we broke it without her OK (full dent). okayed=true: she
-  // said OK, still a rule broken (smaller dent). Never blocks anything.
+  // said OK, still a rule broken (smaller dent). It only counts once the
+  // cleaning is done and still off her preferences (migration 142).
+  // Never blocks anything.
   function logBreaks(job, client, issues, okayed, source) {
     try {
       var rows = (issues || []).filter(function (x) { return x.kind === 'team' || x.kind === 'time' || x.kind === 'day'; });
@@ -388,10 +390,10 @@ window.PentaMoveGuard = (function () {
           if (t.hasAttribute('data-override') || t.hasAttribute('data-okayed')) {
             var ok = t.hasAttribute('data-okayed');
             close();
-            // A team change going forward is ONE decision: log it once per
-            // client (first date), not once per future cleaning.
-            if (opts.perClient) merged.forEach(function (m) { logBreaks({ id: null, date: m.dates[0] }, m.client, m.issues, ok, opts.source); });
-            else blocks.forEach(function (b) { logBreaks(b.job, b.client, b.issues, ok, opts.source); });
+            // One row per cleaning. Nothing counts yet: the health score
+            // only counts a cleaning once it's done AND still off her
+            // preferences then (migration 142), so moving it back undoes it.
+            blocks.forEach(function (b) { logBreaks(b.job, b.client, b.issues, ok, opts.source); });
             resolve({ action: 'proceed', okayed: ok });
           }
           else if (t.hasAttribute('data-cancel')) { close(); resolve({ action: 'cancel' }); }
