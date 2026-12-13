@@ -19313,11 +19313,61 @@ window.PentaMoveGuard = (function () {
     return { color: hard ? 'red' : soft ? 'yellow' : 'green', reasons: reasons.length ? reasons : ['Within her preferences'] };
   }
   var DOT = { green: '#22c55e', yellow: '#facc15', red: '#ef4444', gray: '#9ca3af' };
+  // The dot is a button: tap it to see her preferences and how this
+  // cleaning compares. Stops the tap/touch so the board doesn't start a
+  // drag or open the job card, and the client card doesn't expand.
+  function jsq(v) { return String(v == null ? '' : v).replace(/\\/g, '\\\\').replace(/'/g, "\\'").replace(/"/g, '&quot;'); }
   function dotHtml(job, client) {
     var st = status(job, client);
     if (!st) return '🕐 ';
-    return '<span class="pref-dot pref-dot-' + st.color + '" title="' + esc(st.reasons.join(' · ')) + '" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + DOT[st.color]
-      + ';box-shadow:0 0 0 1.5px rgba(255,255,255,.85);margin-right:5px;vertical-align:0;flex:none"></span>';
+    return '<span role="button" tabindex="0" aria-label="Show preferences" class="pref-dot-btn"'
+      + ' onclick="event.stopPropagation();event.preventDefault();window.PentaMoveGuard.showPrefs(\'' + jsq(client.id) + '\',\'' + jsq(job ? job.id : '') + '\')"'
+      + ' ontouchstart="event.stopPropagation()" onmousedown="event.stopPropagation()"'
+      + ' style="display:inline-flex;align-items:center;justify-content:center;padding:7px;margin:-7px -2px -7px -7px;cursor:pointer;vertical-align:middle;-webkit-tap-highlight-color:transparent">'
+      + '<span class="pref-dot pref-dot-' + st.color + '" title="' + esc(st.reasons.join(' · ')) + '" style="display:inline-block;width:10px;height:10px;border-radius:50%;background:' + DOT[st.color]
+      + ';box-shadow:0 0 0 1.5px rgba(255,255,255,.85)"></span></span>';
+  }
+  function showPrefs(clientId, jobId) {
+    try {
+      var client = (typeof PentaClients !== 'undefined' && PentaClients.getClient) ? PentaClients.getClient(clientId) : null;
+      if (!client) return;
+      var list = (typeof jobs !== 'undefined' ? jobs : []);
+      var job = null;
+      if (jobId) for (var i = 0; i < list.length; i++) { if (String(list[i].id) === String(jobId)) { job = list[i]; break; } }
+      if (!job) job = nextJobFor(client.id);
+      var st = status(job, client) || { color: 'gray', reasons: ['No preferences saved'] };
+      var ctx = ctxFor(client);
+      var days = prefDays(client.pref_day).map(function (k) { return DAY_NAMES[DAY_KEYS.indexOf(k)]; });
+      function row(icon, label, val, hard) {
+        return '<div style="display:flex;gap:10px;align-items:flex-start;padding:10px 0;border-bottom:1px solid #f1f5f9">'
+          + '<span style="font-size:18px;line-height:1.2">' + icon + '</span>'
+          + '<div style="flex:1"><div style="font-size:12px;color:#6b7280;font-weight:600;text-transform:uppercase;letter-spacing:.04em">' + label + '</div>'
+          + '<div style="font-size:16px;font-weight:600;margin-top:2px">' + (val ? esc(val) : '<span style="color:#9ca3af;font-weight:500">No preference</span>')
+          + (val ? ' <span style="font-size:12px;font-weight:700;padding:2px 8px;border-radius:999px;margin-left:4px;' + (hard ? 'background:#fee2e2;color:#b91c1c">Strict' : 'background:#f3f4f6;color:#4b5563">Soft') + '</span>' : '')
+          + '</div></div></div>';
+      }
+      var label = { green: 'Within her preferences', yellow: 'Outside a soft preference', red: 'A strict rule is broken', gray: 'Nothing booked to check' }[st.color];
+      var jobLine = job ? (esc(dayLabel(job.date)) + ' · ' + esc(job.team || '') + (job.time && !job.flexible ? ' · ' + minsLabel(toMins(job.time)) : job.flexible ? ' · flexible' : '')) : '';
+      var html = '<div style="font-size:19px;font-weight:700;margin-bottom:2px">' + esc((client.fn || '') + ' ' + (client.ln || '')) + '</div>'
+        + '<div style="font-size:13px;color:#6b7280;margin-bottom:6px">Preferences</div>'
+        + row('👥', 'Team', ctx.prefTeamName, client.pref_team_is_hard)
+        + row('📅', 'Day', days.join(', '), client.pref_day_is_hard)
+        + row('🕐', 'Time', client.pref_time ? prefLabelTime(client.pref_time) : '', client.pref_time_is_hard)
+        + '<div style="margin-top:14px;padding:12px;border-radius:12px;background:' + ({ green: '#f0fdf4', yellow: '#fefce8', red: '#fef2f2', gray: '#f9fafb' })[st.color] + '">'
+        + '<div style="display:flex;align-items:center;gap:8px;font-weight:700;font-size:15px"><span style="width:12px;height:12px;border-radius:50%;background:' + DOT[st.color] + ';display:inline-block"></span>' + label + '</div>'
+        + (jobLine ? '<div style="font-size:13px;color:#374151;margin-top:4px">' + (jobId ? 'This cleaning: ' : 'Next cleaning: ') + jobLine + '</div>' : '')
+        + (st.color === 'yellow' || st.color === 'red' ? st.reasons.map(function (r) { return '<div style="font-size:13px;margin-top:4px">• ' + esc(r) + '</div>'; }).join('') : '')
+        + '</div>'
+        + '<div style="height:12px"></div>'
+        + (typeof openClientEdit === 'function' ? '<button type="button" data-edit style="' + BTN + 'background:#eff6ff;color:#1e40af">✏️ Edit her preferences</button>' : '')
+        + '<button type="button" data-close style="' + BTN + 'background:#111;color:#fff">Close</button>';
+      var o = sheet(html);
+      o.addEventListener('click', function (e) {
+        var t = e.target.closest ? e.target.closest('button') : e.target;
+        if (e.target === o || (t && t.hasAttribute('data-close'))) { close(); return; }
+        if (t && t.hasAttribute('data-edit')) { close(); try { openClientEdit(client.id); } catch (err) {} }
+      });
+    } catch (e) { console.warn('[PentaMoveGuard] showPrefs failed', e); }
   }
   // Next booked cleaning per client (for the Clients tab). Rebuilt at most
   // once a second so a 500-card render doesn't rescan jobs per card.
@@ -19336,9 +19386,11 @@ window.PentaMoveGuard = (function () {
     return _nextIdx[clientId] || null;
   }
 
-  // ---- Record a break so it counts against her client health score ----
+  // ---- Record the decision for the client health score ----
   // okayed=false: we broke it without her OK (full dent). okayed=true: she
-  // said OK, still a rule broken (smaller dent). Never blocks anything.
+  // said OK, still a rule broken (smaller dent). It only counts once the
+  // cleaning is done and still off her preferences (migration 142).
+  // Never blocks anything.
   function logBreaks(job, client, issues, okayed, source) {
     try {
       var rows = (issues || []).filter(function (x) { return x.kind === 'team' || x.kind === 'time' || x.kind === 'day'; });
@@ -19461,10 +19513,10 @@ window.PentaMoveGuard = (function () {
           if (t.hasAttribute('data-override') || t.hasAttribute('data-okayed')) {
             var ok = t.hasAttribute('data-okayed');
             close();
-            // A team change going forward is ONE decision: log it once per
-            // client (first date), not once per future cleaning.
-            if (opts.perClient) merged.forEach(function (m) { logBreaks({ id: null, date: m.dates[0] }, m.client, m.issues, ok, opts.source); });
-            else blocks.forEach(function (b) { logBreaks(b.job, b.client, b.issues, ok, opts.source); });
+            // One row per cleaning. Nothing counts yet: the health score
+            // only counts a cleaning once it's done AND still off her
+            // preferences then (migration 142), so moving it back undoes it.
+            blocks.forEach(function (b) { logBreaks(b.job, b.client, b.issues, ok, opts.source); });
             resolve({ action: 'proceed', okayed: ok });
           }
           else if (t.hasAttribute('data-cancel')) { close(); resolve({ action: 'cancel' }); }
@@ -19526,7 +19578,7 @@ window.PentaMoveGuard = (function () {
     } catch (e) { console.warn('[PentaMoveGuard] afterShift failed', e); }
   }
 
-  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, status: status, dotHtml: dotHtml, nextJobFor: nextJobFor, evaluate: evaluate, _findOfficeNotice: findOfficeNotice, _askText: askText };
+  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, status: status, dotHtml: dotHtml, showPrefs: showPrefs, nextJobFor: nextJobFor, evaluate: evaluate, _findOfficeNotice: findOfficeNotice, _askText: askText };
 })();
 
 async function saveJob() {
@@ -47012,7 +47064,7 @@ async function reassignClientTeamGoingForward(clientId, newTeam) {
     var _rgItems = jobs.filter(function(j) { return j.clientId === c.id && j.date >= today && j.autoGenerated && j.team !== newTeam && !j.cancelled; })
       .map(function(j) { return { job: Object.assign({}, j, { team: newTeam }), orig: { team: j.team, time: j.time, date: j.date } }; });
     if (_rgItems.length) {
-      var _rgRes = await window.PentaMoveGuard.reviewBatch(_rgItems, 'Change ' + c.fn + '\'s team to ' + newTeam + '?', { source: 'team_change', perClient: true });
+      var _rgRes = await window.PentaMoveGuard.reviewBatch(_rgItems, 'Change ' + c.fn + '\'s team to ' + newTeam + '?', { source: 'team_change' });
       if (_rgRes.action === 'cancel') {
         try { if (typeof showToast === 'function') showToast('Team not changed'); } catch (e) {}
         return { touchedCount: 0, cancelled: true };

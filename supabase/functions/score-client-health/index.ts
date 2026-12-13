@@ -186,24 +186,25 @@ interface Factor {
   penalty?: number;
 }
 
-// ─── Schedule preference breaks (migration 141) ────────────────────
+// ─── Schedule preference breaks (migrations 141, 142) ───────────────
 // Not a weighted factor: a straight dent in points, so a client with no
 // breaks is untouched and one we keep moving off her preferences drops.
 //   not okayed by her: strict rule 15, soft preference 8
 //   she said OK:       strict rule 4,  soft preference 2
-// Last 90 days, one per cleaning+kind (the latest decision wins), capped at 30.
+// Only cleanings that are DONE and were still off her preferences when
+// they happened (list_schedule_breaks_for_scoring decides that). They
+// count forever -- no time window. One per cleaning+kind, capped at 30.
 interface BreakRow {
   client_id: string; job_id: string | null; job_date: string | null;
   kind: string; hard: boolean; okayed: boolean; source: string; created_at: string;
 }
-const BREAK_WINDOW_DAYS = 90;
 const BREAK_CAP = 30;
 function breakPoints(b: BreakRow): number {
   if (b.okayed) return b.hard ? 4 : 2;
   return b.hard ? 15 : 8;
 }
 export function scheduleBreaks(rows: BreakRow[]): Factor {
-  if (!rows.length) return { weight: 0, value: null, detail: "no schedule preference breaks in the last 90d", penalty: 0 };
+  if (!rows.length) return { weight: 0, value: null, detail: "no schedule preference breaks", penalty: 0 };
   const latest = new Map<string, BreakRow>();
   for (const r of rows) {
     const key = (r.job_id || ("d:" + (r.job_date || r.created_at.slice(0, 10)))) + "|" + r.kind;
@@ -222,7 +223,7 @@ export function scheduleBreaks(rows: BreakRow[]): Factor {
   if (ok) parts.push(`${ok} she okayed`);
   return {
     weight: 0, value: null, penalty,
-    detail: `${latest.size} preference break(s) in 90d (${parts.join(", ")}${strict ? `; ${strict} strict` : ""})`,
+    detail: `${latest.size} completed cleaning(s) off her preferences (${parts.join(", ")}${strict ? `; ${strict} strict` : ""})`,
   };
 }
 
@@ -633,12 +634,12 @@ serve(async (req) => {
     return json(500, { error: "Failed to load jobs" });
   }
 
-  // Schedule preference breaks (migration 141). A missing function (not
-  // migrated yet) just means no dent -- never a failed run.
+  // Schedule preference breaks (migrations 141/142): completed cleanings
+  // that were still off her preferences. All time, no window. A failed
+  // read just means no dent -- never a failed run.
   const breaksByClient = new Map<string, BreakRow[]>();
   try {
-    const since = new Date(now.getTime() - BREAK_WINDOW_DAYS * DAY_MS).toISOString();
-    const br = await admin.rpc("list_schedule_breaks_for_scoring", { p_business_id: businessId, p_since: since });
+    const br = await admin.rpc("list_schedule_breaks_for_scoring", { p_business_id: businessId });
     if (br.error) console.warn("[score-client-health] list_schedule_breaks_for_scoring:", br.error.message);
     for (const b of ((br.data || []) as BreakRow[])) {
       const arr = breaksByClient.get(b.client_id);
