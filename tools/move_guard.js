@@ -505,6 +505,6 @@ window.PentaMoveGuard = (function () {
     } catch (e) { console.warn('[PentaMoveGuard] afterShift failed', e); }
   }
 
-  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, status: status, dotHtml: dotHtml, showPrefs: showPrefs, nextJobFor: nextJobFor, evaluate: evaluate, _findOfficeNotice: findOfficeNotice, _askText: askText };
+  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, status: status, dotHtml: dotHtml, showPrefs: showPrefs, nextJobFor: nextJobFor, evaluate: evaluate, timeWindow: timeWindow, _findOfficeNotice: findOfficeNotice, _askText: askText };
 })();
 
