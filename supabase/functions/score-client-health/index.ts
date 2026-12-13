@@ -183,6 +183,47 @@ interface Factor {
   weight: number;
   value:  number | null;
   detail: string;
+  penalty?: number;
+}
+
+// ─── Schedule preference breaks (migration 141) ────────────────────
+// Not a weighted factor: a straight dent in points, so a client with no
+// breaks is untouched and one we keep moving off her preferences drops.
+//   not okayed by her: strict rule 15, soft preference 8
+//   she said OK:       strict rule 4,  soft preference 2
+// Last 90 days, one per cleaning+kind (the latest decision wins), capped at 30.
+interface BreakRow {
+  client_id: string; job_id: string | null; job_date: string | null;
+  kind: string; hard: boolean; okayed: boolean; source: string; created_at: string;
+}
+const BREAK_WINDOW_DAYS = 90;
+const BREAK_CAP = 30;
+function breakPoints(b: BreakRow): number {
+  if (b.okayed) return b.hard ? 4 : 2;
+  return b.hard ? 15 : 8;
+}
+export function scheduleBreaks(rows: BreakRow[]): Factor {
+  if (!rows.length) return { weight: 0, value: null, detail: "no schedule preference breaks in the last 90d", penalty: 0 };
+  const latest = new Map<string, BreakRow>();
+  for (const r of rows) {
+    const key = (r.job_id || ("d:" + (r.job_date || r.created_at.slice(0, 10)))) + "|" + r.kind;
+    const cur = latest.get(key);
+    if (!cur || r.created_at > cur.created_at) latest.set(key, r);
+  }
+  let pts = 0, notOk = 0, ok = 0, strict = 0;
+  for (const r of latest.values()) {
+    pts += breakPoints(r);
+    if (r.okayed) ok++; else notOk++;
+    if (r.hard) strict++;
+  }
+  const penalty = Math.min(BREAK_CAP, pts);
+  const parts: string[] = [];
+  if (notOk) parts.push(`${notOk} without her OK`);
+  if (ok) parts.push(`${ok} she okayed`);
+  return {
+    weight: 0, value: null, penalty,
+    detail: `${latest.size} preference break(s) in 90d (${parts.join(", ")}${strict ? `; ${strict} strict` : ""})`,
+  };
 }
 
 // ─── Helpers ───────────────────────────────────────────────────────
@@ -592,6 +633,21 @@ serve(async (req) => {
     return json(500, { error: "Failed to load jobs" });
   }
 
+  // Schedule preference breaks (migration 141). A missing function (not
+  // migrated yet) just means no dent -- never a failed run.
+  const breaksByClient = new Map<string, BreakRow[]>();
+  try {
+    const since = new Date(now.getTime() - BREAK_WINDOW_DAYS * DAY_MS).toISOString();
+    const br = await admin.rpc("list_schedule_breaks_for_scoring", { p_business_id: businessId, p_since: since });
+    if (br.error) console.warn("[score-client-health] list_schedule_breaks_for_scoring:", br.error.message);
+    for (const b of ((br.data || []) as BreakRow[])) {
+      const arr = breaksByClient.get(b.client_id);
+      if (arr) arr.push(b); else breaksByClient.set(b.client_id, [b]);
+    }
+  } catch (e) {
+    console.warn("[score-client-health] schedule breaks skipped:", (e as Error).message);
+  }
+
   // jobs.client_id is TEXT and joins clients.external_id, not clients.id.
   const jobsByExternal = new Map<string, JobRow[]>();
   for (const j of (jobsRes.data || []) as JobRow[]) {
@@ -697,6 +753,7 @@ serve(async (req) => {
       completion_rate: { weight: 0, value: null, detail: "dormant: jobs.status is not maintained by the app" },
       cancel_rate:     { weight: 0, value: null, detail: "dormant: too few cancellations to score" },
       incident_rate:   { weight: 0, value: null, detail: "dormant: too few incidents to score" },
+      schedule_breaks: scheduleBreaks(breaksByClient.get(c.id) || []),
     };
 
     pending.push({ client: c, factors, msgs });
@@ -787,6 +844,15 @@ serve(async (req) => {
       summary = score >= 70
         ? `Healthy. Weakest signal: ${label} — ${weakFactor.detail}.`
         : `${score >= 40 ? "Watch" : "At risk"}. Driven by ${label} — ${weakFactor.detail}.`;
+    }
+
+    // Schedule preference breaks: a straight dent after the weighted score.
+    const sbF = p.factors.schedule_breaks;
+    if (sbF && (sbF.penalty || 0) > 0) {
+      score = Math.max(0, score - (sbF.penalty || 0));
+      const word = score >= 70 ? "Healthy." : score >= 40 ? "Watch." : "At risk.";
+      summary = summary.replace(/^(Healthy\.|Watch\.|At risk\.)/, word)
+        + ` Schedule: −${sbF.penalty} pts for ${sbF.detail}.`;
     }
 
     scores.push({

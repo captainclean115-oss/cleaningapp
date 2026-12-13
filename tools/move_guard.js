@@ -212,6 +212,74 @@ window.PentaMoveGuard = (function () {
   }
 
   // Returns a Promise of { action: 'proceed' | 'cancel' | 'apply', patch?, textAfter? }.
+  // ---- Where a cleaning stands against her preferences, right now ----
+  // green = inside everything she prefers; yellow = outside a soft
+  // preference; red = a strict (hard) rule is broken; gray = she has
+  // preferences but nothing is booked to check.
+  function status(job, client) {
+    if (!client) return null;
+    var hasPrefs = !!(client.pref_day || client.pref_time || client.pref_team_id);
+    if (!hasPrefs) return null;
+    if (!job) return { color: 'gray', reasons: ['No upcoming cleaning to check'] };
+    var reasons = [], hard = false, soft = false;
+    var ctx = ctxFor(client);
+    if (ctx.prefTeamName && job.team && job.team !== ctx.prefTeamName) {
+      reasons.push('Team ' + job.team + ' (prefers ' + ctx.prefTeamName + ')');
+      if (client.pref_team_is_hard) hard = true; else soft = true;
+    }
+    var win = timeWindow(client.pref_time), m = toMins(job.time);
+    if (win && m != null && !job.flexible && (m < win[0] || m > win[1])) {
+      reasons.push(minsLabel(m) + ' (prefers ' + prefLabelTime(client.pref_time) + ')');
+      if (client.pref_time_is_hard) hard = true; else soft = true;
+    }
+    var days = prefDays(client.pref_day), d = isoDate(job.date);
+    if (days.length && d && days.indexOf(DAY_KEYS[d.getDay()]) === -1) {
+      reasons.push(DAY_NAMES[d.getDay()] + ' (prefers ' + days.map(function (k) { return DAY_NAMES[DAY_KEYS.indexOf(k)]; }).join('/') + ')');
+      if (client.pref_day_is_hard) hard = true; else soft = true;
+    }
+    return { color: hard ? 'red' : soft ? 'yellow' : 'green', reasons: reasons.length ? reasons : ['Within her preferences'] };
+  }
+  var DOT = { green: '#22c55e', yellow: '#facc15', red: '#ef4444', gray: '#9ca3af' };
+  function dotHtml(job, client) {
+    var st = status(job, client);
+    if (!st) return '🕐 ';
+    return '<span class="pref-dot pref-dot-' + st.color + '" title="' + esc(st.reasons.join(' · ')) + '" style="display:inline-block;width:9px;height:9px;border-radius:50%;background:' + DOT[st.color]
+      + ';box-shadow:0 0 0 1.5px rgba(255,255,255,.85);margin-right:5px;vertical-align:0;flex:none"></span>';
+  }
+  // Next booked cleaning per client (for the Clients tab). Rebuilt at most
+  // once a second so a 500-card render doesn't rescan jobs per card.
+  var _nextIdx = null, _nextAt = 0;
+  function nextJobFor(clientId) {
+    var now = Date.now();
+    if (!_nextIdx || now - _nextAt > 1000) {
+      _nextIdx = {}; _nextAt = now;
+      var today = (typeof dateKey === 'function') ? dateKey(new Date()) : isoOf(new Date());
+      (typeof jobs !== 'undefined' ? jobs : []).forEach(function (j) {
+        if (!j || j.cancelled || !j.date || j.date < today) return;
+        var cur = _nextIdx[j.clientId];
+        if (!cur || j.date < cur.date || (j.date === cur.date && String(j.time || '') < String(cur.time || ''))) _nextIdx[j.clientId] = j;
+      });
+    }
+    return _nextIdx[clientId] || null;
+  }
+
+  // ---- Record a break so it counts against her client health score ----
+  // okayed=false: we broke it without her OK (full dent). okayed=true: she
+  // said OK, still a rule broken (smaller dent). Never blocks anything.
+  function logBreaks(job, client, issues, okayed, source) {
+    try {
+      var rows = (issues || []).filter(function (x) { return x.kind === 'team' || x.kind === 'time' || x.kind === 'day'; });
+      if (!rows.length || !client || !client.uuid) return;
+      var sb = (typeof window !== 'undefined') && (window.supabaseClient || (window.PentaAuth && window.PentaAuth.client));
+      var bid = (typeof window !== 'undefined') && window.PentaTenant && window.PentaTenant.current && window.PentaTenant.current();
+      if (!sb || !bid) return;
+      sb.from('schedule_pref_breaks').insert(rows.map(function (x) {
+        return { business_id: bid, client_id: client.uuid, job_id: job && job.id != null ? String(job.id) : null, job_date: (job && job.date) || null,
+          kind: x.kind, hard: !!x.hard, okayed: !!okayed, source: source || 'move', detail: String(x.text || '').slice(0, 300) };
+      })).then(function (r) { if (r && r.error) console.warn('[PentaMoveGuard] break log failed', r.error); }, function () {});
+    } catch (e) { /* never block a move */ }
+  }
+
   // Small repeated nudges (the +/-15 buttons): once Tom says "move anyway"
   // for a cleaning, don't ask again for it this session.
   var nudgeOk = {};
@@ -244,6 +312,7 @@ window.PentaMoveGuard = (function () {
           + '<div style="height:6px"></div>'
           + '<button type="button" data-ask style="' + BTN + 'background:#eff6ff;color:#1e40af">💬 Don’t move yet. Ask her by text first</button>'
           + (notice ? '<button type="button" data-movetext style="' + BTN + 'background:#111;color:#fff">Move it and text her the new time</button>' : '')
+          + '<button type="button" data-okayed style="' + BTN + 'background:#ecfdf5;color:#065f46">✓ She said OK. Move it</button>'
           + '<button type="button" data-override style="' + BTN + 'background:' + (notice ? '#f3f4f6;color:#111' : '#111;color:#fff') + '">Move anyway (override)</button>'
           + '<button type="button" data-cancel style="' + BTN + 'background:#f3f4f6;color:#b91c1c">Cancel, keep it where it was</button>';
         var o = sheet(html);
@@ -253,12 +322,20 @@ window.PentaMoveGuard = (function () {
           if (!t) return;
           if (t.hasAttribute('data-sug')) { var s = ev.suggestions[+t.getAttribute('data-sug')]; close(); resolve({ action: 'apply', patch: s.patch }); }
           else if (t.hasAttribute('data-override')) { close(); resolve({ action: 'proceed' }); }
+          else if (t.hasAttribute('data-okayed')) { close(); resolve({ action: 'proceed', okayed: true }); }
           else if (t.hasAttribute('data-movetext')) { close(); resolve({ action: 'proceed', textAfter: true }); setTimeout(function () { openText(client, newTimeText(client, job), 'moved to the new time'); }, 50); }
           else if (t.hasAttribute('data-ask')) { close(); resolve({ action: 'cancel' }); setTimeout(function () { openText(client, askText(client, job), 'the cleaning was NOT moved'); }, 50); }
           else if (t.hasAttribute('data-cancel')) { close(); resolve({ action: 'cancel' }); }
         });
       });
       if (opts.onlyNew && decided.action !== 'cancel') nudgeOk[job.id] = true;
+      if (decided.action === 'proceed') logBreaks(job, client, ev.issues, !!decided.okayed, opts.source);
+      else if (decided.action === 'apply' && decided.patch) {
+        // A suggestion can still leave something broken (e.g. right team,
+        // wrong day) -- log whatever is left.
+        var after = evaluate(Object.assign({}, job, decided.patch), orig, client, ctxFor(client));
+        logBreaks(Object.assign({}, job, decided.patch), client, after.issues, false, opts.source);
+      }
       return decided;
     } catch (e) {
       console.warn('[PentaMoveGuard] review failed; not blocking the move', e);
@@ -268,7 +345,8 @@ window.PentaMoveGuard = (function () {
 
   // ---- Several cleanings at once (coverage moves, team change going
   // forward). One sheet; Move anyway / Cancel. ----
-  async function reviewBatch(items, title) {
+  async function reviewBatch(items, title, opts) {
+    opts = opts || {};
     try {
       var blocks = [];
       for (var i = 0; i < items.length; i++) {
@@ -299,14 +377,23 @@ window.PentaMoveGuard = (function () {
               + m.issues.map(function (x) { return '<div style="font-size:13px;line-height:1.35;margin-top:2px">' + (x.kind === 'notice' ? '💬 ' : x.kind === 'team' ? '👥 ' : x.kind === 'day' ? '📅 ' : '🕐 ') + esc(x.text) + (x.hard && x.kind !== 'notice' ? ' <b>(strict)</b>' : '') + '</div>'; }).join('')
               + '</div>';
           }).join('')
-          + '<button type="button" data-override style="' + BTN + 'background:#111;color:#fff;margin-top:6px">Move anyway (override)</button>'
-          + '<button type="button" data-cancel style="' + BTN + 'background:#f3f4f6;color:#b91c1c">Cancel, don’t move them</button>';
+          + '<button type="button" data-okayed style="' + BTN + 'background:#ecfdf5;color:#065f46;margin-top:6px">✓ ' + (merged.length === 1 ? 'She' : 'They') + ' said OK. Move ' + (merged.length === 1 ? 'it' : 'them') + '</button>'
+          + '<button type="button" data-override style="' + BTN + 'background:#111;color:#fff">Move anyway (override)</button>'
+          + '<button type="button" data-cancel style="' + BTN + 'background:#f3f4f6;color:#b91c1c">Cancel, don\u2019t move them</button>';
         var o = sheet(html);
         o.addEventListener('click', function (e) {
           var t = e.target.closest ? e.target.closest('button') : e.target;
           if (e.target === o) { close(); resolve({ action: 'cancel' }); return; }
           if (!t) return;
-          if (t.hasAttribute('data-override')) { close(); resolve({ action: 'proceed' }); }
+          if (t.hasAttribute('data-override') || t.hasAttribute('data-okayed')) {
+            var ok = t.hasAttribute('data-okayed');
+            close();
+            // A team change going forward is ONE decision: log it once per
+            // client (first date), not once per future cleaning.
+            if (opts.perClient) merged.forEach(function (m) { logBreaks({ id: null, date: m.dates[0] }, m.client, m.issues, ok, opts.source); });
+            else blocks.forEach(function (b) { logBreaks(b.job, b.client, b.issues, ok, opts.source); });
+            resolve({ action: 'proceed', okayed: ok });
+          }
           else if (t.hasAttribute('data-cancel')) { close(); resolve({ action: 'cancel' }); }
         });
       });
@@ -334,7 +421,10 @@ window.PentaMoveGuard = (function () {
         var wasIn = !win || (oldM >= win[0] && oldM <= win[1]);
         var nowOut = !!(win && (newM < win[0] || newM > win[1]));
         var why = [];
-        if (wasIn && nowOut) why.push('prefers ' + prefLabelTime(client.pref_time) + (client.pref_time_is_hard ? ' (strict)' : ''));
+        if (wasIn && nowOut) {
+          why.push('prefers ' + prefLabelTime(client.pref_time) + (client.pref_time_is_hard ? ' (strict)' : ''));
+          logBreaks(it.job, client, [{ kind: 'time', hard: !!client.pref_time_is_hard, text: 'Drive-time shift ' + minsLabel(oldM) + ' → ' + minsLabel(newM) + ', outside ' + prefLabelTime(client.pref_time) }], false, 'auto_shift');
+        }
         if (Math.abs(newM - oldM) >= SHIFT_NOTICE_MIN) {
           var n = null;
           try { n = await noticeIssue(it.job, { team: it.job.team, time: it.origTime, date: it.job.date }, client); } catch (e) { n = null; }
@@ -363,6 +453,6 @@ window.PentaMoveGuard = (function () {
     } catch (e) { console.warn('[PentaMoveGuard] afterShift failed', e); }
   }
 
-  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, evaluate: evaluate, _findOfficeNotice: findOfficeNotice, _askText: askText };
+  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, status: status, dotHtml: dotHtml, nextJobFor: nextJobFor, evaluate: evaluate, _findOfficeNotice: findOfficeNotice, _askText: askText };
 })();
 

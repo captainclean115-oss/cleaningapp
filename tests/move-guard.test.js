@@ -21,7 +21,7 @@ check('drag hook runs before saving', /Move safeguard: check the client's prefer
 check('drag cancel restores the original slot', /_gDecision\.action === 'cancel'\) \{\n\s*_gJob\.team = _dragOrigTeam; _gJob\.time = _dragOrigTime;/.test(src), true);
 check('edit form hook returns without saving on cancel', /if \(_gRes\.action === 'cancel'\) return; \/\/ keep the form open/.test(src), true);
 check('texting goes through _sendSMS (STOP list) only after Send', /data-send[\s\S]*await _sendSMS\(client\.ph, txt/.test(mod) && !/_sendSMS\(/.test(mod.split('function openText')[0]), true);
-check('no direct job writes inside the module', /_pentaJobWrite|\.update\(|\.insert\(|\.rpc\(/.test(mod), false);
+check('no direct job writes inside the module (only the break log insert)', /_pentaJobWrite|\.update\(|\.rpc\(/.test(mod) || (mod.match(/\.insert\(/g) || []).length !== 1 || !/from\('schedule_pref_breaks'\)\.insert\(/.test(mod), false);
 check('fails open (never blocks a move on an error)', /review failed; not blocking the move[\s\S]{0,60}action: 'proceed'/.test(mod), true);
 
 const ctx = { window: {}, console, document: {}, setTimeout, Promise, Date };
@@ -94,6 +94,28 @@ ctx.jobs = [];
   check('shift with no window and no notice: no sheet', shown, null);
   await G.afterShift([{ job: { id: 3, clientId: 'a', team: 'B1', time: '12:45', date: '2099-01-01' }, origTime: '11:30' }]);
   check('shift out of her window: heads-up shown', !!(shown && /Heads up/.test(shown) && /Ann/.test(shown)), true);
+  // ---- Colored dot (green / yellow / red) ----
+  ctx.PentaTeams = { getById: () => ({ name: 'B3' }) };
+  const tue = { team: 'B3', time: '10:00', date: '2026-12-15' };
+  check('dot green when inside her preferences', G.status(tue, c({ pref_team_id: 't', pref_time: '9_to_12', pref_day: 'tue' })).color, 'green');
+  check('dot yellow when outside a soft preference', G.status(Object.assign({}, tue, { time: '14:00' }), c({ pref_time: '9_to_12' })).color, 'yellow');
+  check('dot red when a strict rule is broken', G.status(Object.assign({}, tue, { team: 'B1' }), c({ pref_team_id: 't', pref_team_is_hard: true })).color, 'red');
+  check('dot red beats yellow', G.status({ team: 'B1', time: '14:00', date: '2026-12-15' }, c({ pref_team_id: 't', pref_time: '9_to_12', pref_day_is_hard: true, pref_day: 'wed' })).color, 'red');
+  check('no prefs: keeps the old clock', G.dotHtml(tue, c({})), '🕐 ');
+  check('prefs but nothing booked: gray', G.status(null, c({ pref_day: 'tue' })).color, 'gray');
+  check('board and clients tab use the dot', /PentaMoveGuard\.dotHtml\(j, cl2\)/.test(src) && /PentaMoveGuard\.dotHtml\(window\.PentaMoveGuard\.nextJobFor\(c\.id\), c\)/.test(src), true);
+
+  // ---- Breaks are logged for the health score ----
+  const inserted = [];
+  ctx.window.supabaseClient = { from: (t) => ({ insert: (rows) => { inserted.push([t, rows]); return Promise.resolve({}); } }) };
+  ctx.window.PentaTenant = { current: () => 'biz' };
+  ctx.PentaClients = { getClient: () => c({ id: 'z', uuid: 'u-1', pref_time: '9_to_12' }) };
+  await G.afterShift([{ job: { id: 9, clientId: 'z', team: 'B3', time: '13:00', date: '2099-01-01' }, origTime: '11:00' }]);
+  const row = inserted[0] && inserted[0][1][0];
+  check('auto shift out of window is logged, not okayed', row && [inserted[0][0], row.client_id, row.kind, row.okayed, row.source], ['schedule_pref_breaks', 'u-1', 'time', false, 'auto_shift']);
+  check('every move path tags its source', ["source: 'edit'", "source: 'claire'", "source: 'coverage'", "source: 'team_change'", "source: 'drag'", "source: 'nudge'"].every(x => src.indexOf(x) > -1), true);
+  check('"She said OK" button logs okayed=true', /data-okayed[\s\S]*okayed: true/.test(mod), true);
+
   console.log('\n' + pass + ' passed, ' + fail + ' failed');
   process.exit(fail ? 1 : 0);
 })();
