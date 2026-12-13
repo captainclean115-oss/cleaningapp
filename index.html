@@ -18817,7 +18817,9 @@ function renderCal() {
           var blockL, blockW;
           if (startM !== null && startM >= TL_START && startM < TL_END) {
             blockL = (startM - TL_START) * PX_PER_MIN;
-            blockW = Math.max(durM * PX_PER_MIN, 56);
+            // Width = real length on the same scale as the hour marks
+            // (1.5px/min). 24px floor only so a tiny clean stays tappable.
+            blockW = Math.max(durM * PX_PER_MIN, 24);
             if (blockL + blockW > TL_WIDTH) blockW = TL_WIDTH - blockL;
           } else {
             blockL = 2;
@@ -18825,9 +18827,12 @@ function renderCal() {
           }
 
           var maxChars = Math.floor(blockW / 7);
-          if (shortName.length > maxChars) shortName = shortName.substring(0, Math.max(maxChars-1,4))+'…';
+          if (shortName.length > maxChars) shortName = shortName.substring(0, Math.max(maxChars-1,2))+'…';
           var timeLabel = j.flexible ? '~flex' : (j.time ? (function(t){ var p=t.split(':'),h=parseInt(p[0]),m=parseInt(p[1]||0),ap=h>=12?'p':'a'; if(h>12)h-=12; if(h===0)h=12; return h+(m?':'+String(m).padStart(2,'0'):'')+ap; })(j.time) : '');
-          var endM = j.endTime ? (function(t){ var p=t.split(':'); return parseInt(p[0])*60+parseInt(p[1]); })(j.endTime) : (startM !== null ? startM + durM : null);
+          // Same length the width uses (getJobDurationMins already reads a
+          // valid endTime), so the label and the card always agree -- a
+          // saved end before the start no longer shows as e.g. 3:15p – 11:46a.
+          var endM = startM !== null ? startM + durM : null;
           var endLabel = endM ? (function(m){ var hh=Math.floor(m/60)%24,mm=m%60,ap=hh>=12?'p':'a'; if(hh>12)hh-=12; if(hh===0)hh=12; return hh+(mm?':'+String(mm).padStart(2,'0'):'')+ap; })(endM) : '';
 
           bodyHtml += '<div id="sqjob_'+safeId+'" data-jid="'+safeId+'" data-team="'+team+'" data-time="'+(j.time||'')+'"'
@@ -18851,9 +18856,10 @@ function renderCal() {
             // the local write queue.
             +'<span id="sqjob-unsaved-badge-'+safeId+'" style="display:none;position:absolute;top:-6px;left:-4px;background:var(--amber);color:#000;font-size:9px;font-weight:700;padding:1px 5px;border-radius:8px;white-space:nowrap;z-index:1"></span>'
             +'<div style="font-size:13px;font-weight:600;color:'+(isCancelled?'var(--red)':omsTextColor)+';line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;'+(isCancelled?'text-decoration:line-through':'')+'">'+shortName+'</div>'
-            +(timeLabel?'<div class="sqjob-time" style="font-size:11px;color:'+(isCancelled?'var(--muted)':omsMutedColor)+';white-space:nowrap;'+(isCancelled?'text-decoration:line-through':'')+'">'+timeLabel+(endLabel?' – '+endLabel:'')+'</div>':'')
-            +(city&&blockW>80?'<div style="font-size:11px;color:'+(isCancelled?'var(--muted)':omsMutedColor)+';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+city+'</div>':'')
-            +(prefLabel?'<div class="card-pref-sched" style="font-size:11px;color:rgba(255,255,255,0.65);margin-top:2px;line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+(window.PentaMoveGuard ? window.PentaMoveGuard.dotHtml(j, cl2) : '🕐 ')+prefLabel+'</div>':'')
+            +(timeLabel?'<div class="sqjob-time" style="font-size:11px;color:'+(isCancelled?'var(--muted)':omsMutedColor)+';white-space:nowrap;overflow:hidden;'+(isCancelled?'text-decoration:line-through':'')+'">'+timeLabel+(endLabel?' – '+endLabel:'')+'</div>':'')
+            +(city?'<div class="sqjob-city" style="font-size:11px;color:'+(isCancelled?'var(--muted)':omsMutedColor)+';white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+city+'</div>':'')
+            // Pinned to the bottom-left corner so the dot never moves.
+            +(prefLabel?'<div class="card-pref-sched" style="position:absolute;left:6px;right:'+(isCancelled?'66':(isDone||hasBal?'18':'6'))+'px;bottom:3px;font-size:11px;color:rgba(255,255,255,0.65);line-height:1.2;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">'+(window.PentaMoveGuard ? window.PentaMoveGuard.dotHtml(j, cl2) : '🕐 ')+prefLabel+'</div>':'')
             +(isCancelled?'<div style="font-size:10px;color:var(--red);font-weight:700;position:absolute;bottom:3px;right:5px">CANCELLED</div>':'')
             +(isDone&&!isCancelled?'<div style="font-size:10px;color:var(--green);font-weight:700;position:absolute;bottom:3px;right:5px">✓</div>':'')
             +(hasBal&&!isCancelled&&!isDone?'<span style="position:absolute;bottom:4px;right:6px;color:#E53935;font-weight:700;font-size:13px;pointer-events:none">$</span>':'')
