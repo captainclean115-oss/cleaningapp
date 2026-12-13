@@ -105,6 +105,18 @@ ctx.jobs = [];
   check('prefs but nothing booked: gray', G.status(null, c({ pref_day: 'tue' })).color, 'gray');
   check('board and clients tab use the dot', /PentaMoveGuard\.dotHtml\(j, cl2\)/.test(src) && /PentaMoveGuard\.dotHtml\(window\.PentaMoveGuard\.nextJobFor\(c\.id\), c\)/.test(src), true);
 
+  // ---- The dot is a button that opens her preferences ----
+  const dh = G.dotHtml(tue, c({ id: 'k1', pref_time: '9_to_12' }));
+  check('dot is a tappable button', /role="button"/.test(dh) && /showPrefs\('k1'/.test(dh), true);
+  check('dot tap does not start a drag or open the card', /ontouchstart="event\.stopPropagation\(\)"/.test(dh) && /onclick="event\.stopPropagation\(\)/.test(dh), true);
+  let prefSheet = null;
+  ctx.document = { getElementById: () => null, createElement: () => ({ style: {}, addEventListener() {}, set innerHTML(h) { prefSheet = h; } }), body: { appendChild() {} } };
+  ctx.jobs = [Object.assign({ id: 'j7', clientId: 'k2' }, tue, { time: '14:00' })];
+  ctx.PentaClients = { getClient: () => c({ id: 'k2', fn: 'Ann', pref_team_id: 't', pref_team_is_hard: true, pref_time: '9_to_12', pref_day: 'tue' }) };
+  G.showPrefs('k2', 'j7');
+  check('preferences sheet lists team, day, time and strict/soft', !!prefSheet && /B3/.test(prefSheet) && /Tuesday/.test(prefSheet) && /9am–12pm/.test(prefSheet) && /Strict/.test(prefSheet) && /Soft/.test(prefSheet), true);
+  check('sheet says how this cleaning compares', /Outside a soft preference/.test(prefSheet) && /This cleaning:/.test(prefSheet), true);
+
   // ---- Breaks are logged for the health score ----
   const inserted = [];
   ctx.window.supabaseClient = { from: (t) => ({ insert: (rows) => { inserted.push([t, rows]); return Promise.resolve({}); } }) };
