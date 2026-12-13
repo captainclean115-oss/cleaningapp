@@ -69,7 +69,7 @@ check('ask-text uses a ±1h arrival window', /arrival between 9am–11am/.test(G
 
 // ---- Every other way a cleaning gets moved (part 2) ----
 const nudge = src.slice(src.indexOf('async function nudgeJobTime('), src.indexOf('function _renderJobCardContent('));
-check('+/-15 buttons ask before writing', /PentaMoveGuard\.review\([\s\S]*onlyNew: true[\s\S]*if \(_nRes\.action === 'cancel'\) return;[\s\S]*_pentaJobWrite/.test(nudge) && nudge.indexOf('PentaMoveGuard') < nudge.indexOf("_pentaJobWrite('update', { id: jobId, patch: { time: j.time"), true);
+check('+/-15 buttons ask before writing', /PentaMoveGuard\.review\([\s\S]*onlyNew: true[\s\S]*if \(_nRes\.action === 'cancel'\) return;[\s\S]*_pentaJobWrite/.test(nudge) && nudge.indexOf('PentaMoveGuard') < nudge.indexOf("_pentaJobWrite('update', { id: jobId, patch: _ndPatch"), true);
 const claire = src.slice(src.indexOf("} else if (name === 'move_clean') {"), src.indexOf("} else if (name === 'employee_day_off') {"));
 check('Claire move asks before changing the job', claire.indexOf('PentaMoveGuard.review') > -1 && claire.indexOf('PentaMoveGuard.review') < claire.indexOf('job2.date = toDate'), true);
 check('Claire cancel leaves it and tells you', /_cgRes\.action === 'cancel'[\s\S]{0,300}where it was[\s\S]{0,200}return;/.test(claire), true);
