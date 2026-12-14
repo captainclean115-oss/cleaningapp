@@ -18975,7 +18975,9 @@ function renderCal() {
     var _prevStripEl = document.getElementById('cal-week-strip');
     var _sameDayRedraw = window._calLastRenderedDay === dateKey(calDate) && !!(_prevTlEl && _prevTlEl.offsetParent !== null);
     var _keepTlScroll = (_sameDayRedraw && _prevTlEl) ? _prevTlEl.scrollLeft : null;
-    var _keepStripScroll = (_sameDayRedraw && _prevStripEl) ? _prevStripEl.scrollLeft : null;
+    // ds01: keep the date strip's scroll on any same-day redraw, even when
+    // the timeline isn't on screen (list view / filtered team).
+    var _keepStripScroll = (window._calLastRenderedDay === dateKey(calDate) && _prevStripEl && _prevStripEl.offsetParent !== null) ? _prevStripEl.scrollLeft : null;
     window._calLastRenderedDay = dateKey(calDate);
     document.getElementById('cal-body').innerHTML = stripHtml + bodyHtml;
     if (_keepTlScroll !== null) { var _newTl = document.getElementById('tl-main-scroll'); if (_newTl) _newTl.scrollLeft = _keepTlScroll; }
@@ -18998,15 +19000,15 @@ function renderCal() {
 
     // Scroll strip to active day + timeline to 9am
     function scrollTimeline() {
+      var _stK = document.getElementById('cal-week-strip');
+      if (_stK && _keepStripScroll !== null) _stK.scrollLeft = _keepStripScroll;
       if (_keepTlScroll !== null) {
         // Same-day redraw: stay put (re-apply in case layout shifted).
         var _tlK = document.getElementById('tl-main-scroll');
         if (_tlK) _tlK.scrollLeft = _keepTlScroll;
-        var _stK = document.getElementById('cal-week-strip');
-        if (_stK && _keepStripScroll !== null) _stK.scrollLeft = _keepStripScroll;
         return;
       }
-      var strip = document.getElementById('cal-week-strip');
+      var strip = _keepStripScroll === null ? document.getElementById('cal-week-strip') : null;
       if (strip) {
         var active = strip.querySelector('.week-day.active');
         if (active) {
@@ -62920,10 +62922,17 @@ var CLIENT_PRICES = {};  // v11.0.3 (multi-tenant): Manna-specific price fallbac
     if (e.target.closest && e.target.closest('.leaflet-container')) return;
     var calView = document.getElementById('cal-view');
     if (calView && calView.classList.contains('active') && e.touches.length === 1) {
-      // Don't capture if touch starts inside a horizontally scrollable row
+      // Don't capture if touch starts inside a horizontally scrollable row.
+      // ds01: the date strip's overflow-x comes from CSS, not an inline
+      // style, so check the class and the computed style too.
+      if (e.target.closest && e.target.closest('.week-strip, #tl-main-scroll')) { startX = 0; return; }
       var t = e.target;
       while (t && t !== document.body) {
-        if (t.style && t.style.overflowX === 'auto') return;
+        if (t.style && t.style.overflowX === 'auto') { startX = 0; return; }
+        if (t.nodeType === 1 && t.scrollWidth > t.clientWidth + 2) {
+          var _ox = window.getComputedStyle(t).overflowX;
+          if (_ox === 'auto' || _ox === 'scroll') { startX = 0; return; }
+        }
         t = t.parentNode;
       }
       startX = e.touches[0].clientX;
