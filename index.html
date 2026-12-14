@@ -16045,6 +16045,7 @@ const CLIENT_SORT_OPTIONS = [
   { id: 'revenue_desc',      label: 'Revenue (highest first)' },
   { id: 'health_asc',        label: 'Churn risk (highest first)' },
   { id: 'rate_asc',          label: '$ per cleaning hour (lowest first)' },
+  { id: 'raise_desc',        label: 'Biggest raise needed (your $/cleaner-hr)' },
 ];
 
 let clientSortOrder = localStorage.getItem(CLIENT_SORT_STORAGE_KEY) || CLIENT_SORT_DEFAULT;
@@ -16214,6 +16215,12 @@ function sortClientList(list, sortId) {
         var s = _cs[c.id];
         return s && s.perHour ? s.perHour : null;
       }, false));
+    case 'raise_desc':
+      var _cs2 = window.PentaCleanStats ? window.PentaCleanStats.all() : {};
+      return list.slice().sort(_clientSortCmp(function(c){
+        var sg = window.PentaCleanPricing ? window.PentaCleanPricing.suggest(_cs2[c.id], c) : null;
+        return sg && sg.gap != null ? sg.gap : null;
+      }, true));
     case 'ln_asc':
     default:
       return list.slice().sort(_clientSortCmp(function(c){ return _strKey(c.ln); }, false));
@@ -16627,6 +16634,7 @@ function render(force) {
   var mins = st.samples ? st.typical + ' min typical' + (st.overQuotePct > 5 ? ' <span style="color:var(--amber)">(+' + st.overQuotePct + '% vs quote)</span>' : '') + (st.perHour ? ' · $' + st.perHour + '/hr' : '') : 'no times on file';
   var flags = (st.long.length ? ' · 🔺' + st.long.length : '') + (st.short.length ? ' · 🔻' + st.short.length : '');
   return '<div class="detail-item" style="grid-column:span 2"><div class="d-label">Cleaning minutes</div><div class="d-val">⏱ ' + mins + '</div>'
+    + (function(){ var sg = window.PentaCleanPricing ? window.PentaCleanPricing.suggest(st, c) : null; return sg ? '<div class="d-val" style="margin-top:3px">💲 Should charge <b>$' + sg.price + '</b> <span style="font-size:12px">' + _cleanSuggestLine(sg) + '</span></div>' : ''; })()
     + '<div style="font-size:11px;color:var(--muted);margin-top:2px">' + st.completed + ' completed · ' + st.cancelled + ' cancelled' + flags + '</div></div>';
 })()}
           ${(()=>{ const ex=getClientExtras(c.id); return ex.payment ? `<div class="detail-item"><div class="d-label">Pays by</div><div class="d-val">💳 ${ex.payment}</div></div>` : ''; })()}
@@ -17081,7 +17089,7 @@ function renderHistoryJobsTab() {
 
   var _csStats = window.PentaCleanStats ? window.PentaCleanStats.forClient(clientId) : null;
   window._histCleanN = _csStats ? _csStats.samples : null;
-  pane.innerHTML = (_csStats ? _cleanStatsSummaryHtml(_csStats) : '')
+  pane.innerHTML = (_csStats ? _cleanStatsSummaryHtml(_csStats, _historyClient) : '')
     + sortedJobs.map(function(j) { return _svcHistoryJobCardHtml(j, clientId, clientMedianMin); }).join('');
 }
 
@@ -45990,7 +45998,76 @@ window.PentaCleanStats = (function () {
   return { all: all, forClient: forClient, compute: compute };
 })();
 
-function _cleanStatsSummaryHtml(st) {
+// cs02: what Tom charges per cleaner per hour -> what each client should pay.
+// businesses.business_settings->'clean_pricing' =
+//   { per_cleaner_hour: 55, by_freq: { 'RMS-WEK': 50, ... } }  (blank = default)
+var CLEAN_PRICE_FREQS = [['RMS-WEK', 'Weekly'], ['RMS-EOW', 'Every 2 weeks'], ['RMS-ETW', 'Every 3 weeks'], ['RMS-EFW', 'Every 4 weeks'], ['RMS-MON', 'Monthly'], ['OMS', 'One-time']];
+var CLEAN_PRICE_ROUND = 5, CLEAN_PRICE_OK_GAP = 10;
+window.PentaCleanPricing = (function () {
+  var cfg = null, loading = null;
+  function _sb() { return window.supabaseClient || (window.PentaAuth && window.PentaAuth.client); }
+  function _bid() { return window.PentaTenant && window.PentaTenant.current && window.PentaTenant.current(); }
+  function key(fc) { return fc ? String(fc).replace(/\s+/g, '') : ''; }
+  function num(v) { var n = parseFloat(v); return isNaN(n) || n <= 0 ? null : n; }
+  function load(force) {
+    if (loading && !force) return loading;
+    var sb = _sb(), bid = _bid();
+    if (!sb || !bid) return Promise.resolve(cfg);
+    loading = sb.from('businesses').select('business_settings').eq('id', bid).maybeSingle().then(function (r) {
+      var first = cfg === null;
+      cfg = (r && r.data && r.data.business_settings && r.data.business_settings.clean_pricing) || {};
+      if (first && (cfg.per_cleaner_hour || cfg.by_freq)) {
+        try { if (document.getElementById('client-list') && typeof render === 'function') render(); } catch (e) {}
+      }
+      return cfg;
+    }, function () { loading = null; return cfg; });
+    return loading;
+  }
+  function get() { if (cfg === null) load(); return cfg || {}; }
+  function rateFrom(conf, fc) {
+    conf = conf || {};
+    var by = conf.by_freq || {};
+    return num(by[key(fc)]) || num(conf.per_cleaner_hour);
+  }
+  function rate(fc) { return rateFrom(get(), fc); }
+  // Pure: crew minutes x $/cleaner-hour -> suggested price vs current.
+  function suggestFrom(typicalMin, r, now) {
+    if (!(typicalMin > 0) || !(r > 0)) return null;
+    var price = Math.round(typicalMin / 60 * r / CLEAN_PRICE_ROUND) * CLEAN_PRICE_ROUND;
+    var cur = num(now);
+    var gap = cur == null ? null : price - cur;
+    return { rate: r, minutes: typicalMin, price: price, now: cur, gap: gap,
+      pct: cur ? Math.round(gap / cur * 100) : null,
+      kind: gap == null ? 'noprice' : (gap > CLEAN_PRICE_OK_GAP ? 'raise' : (gap < -CLEAN_PRICE_OK_GAP ? 'over' : 'ok')) };
+  }
+  function suggest(st, client) {
+    if (!st || !st.typical || !client) return null;
+    return suggestFrom(st.typical, rate(client.fc || client.freq), client.current_price);
+  }
+  async function save(next) {
+    var sb = _sb(), bid = _bid();
+    if (!sb || !bid) throw new Error('Not signed in');
+    var cur = await sb.from('businesses').select('business_settings').eq('id', bid).maybeSingle();
+    if (cur.error) throw cur.error;
+    var settings = (cur.data && cur.data.business_settings) || {};
+    settings.clean_pricing = next;
+    var res = await sb.from('businesses').update({ business_settings: settings }).eq('id', bid).select('business_settings').single();
+    if (res.error) throw res.error;
+    cfg = (res.data.business_settings && res.data.business_settings.clean_pricing) || next;
+    return cfg;
+  }
+  return { load: load, get: get, rate: rate, rateFrom: rateFrom, suggest: suggest, suggestFrom: suggestFrom, save: save, key: key };
+})();
+
+function _cleanSuggestLine(sg) {
+  if (!sg) return '';
+  if (sg.kind === 'raise') return '<span style="color:#b45309;font-weight:700">now $' + sg.now + ' · raise $' + sg.gap + ' (+' + sg.pct + '%)</span>';
+  if (sg.kind === 'over') return 'now $' + sg.now + ' · $' + (-sg.gap) + ' above your rate';
+  if (sg.kind === 'ok') return '<span style="color:#15803d;font-weight:700">now $' + sg.now + ' · priced right</span>';
+  return 'no price on file';
+}
+
+function _cleanStatsSummaryHtml(st, client) {
   function d(iso) { if (!iso) return ''; var p = iso.split('-'); return new Date(+p[0], +p[1] - 1, +p[2]).toLocaleDateString('en-US', { month: 'short', year: 'numeric' }); }
   var row = function (label, val, sub) { return '<div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px;padding:6px 0;border-top:1px solid rgba(42,40,64,0.06)"><div style="font-size:13px;color:var(--text-on-light-soft)">' + label + '</div><div style="text-align:right"><div style="font-size:15px;font-weight:700;color:var(--text)">' + val + '</div>' + (sub ? '<div style="font-size:11px;color:var(--text-on-light-soft)">' + sub + '</div>' : '') + '</div></div>'; };
   var h = '<div style="background:#FFFFFF;border:1px solid rgba(42,40,64,0.10);border-radius:14px;padding:12px 14px;margin-bottom:12px">'
@@ -46004,6 +46081,11 @@ function _cleanStatsSummaryHtml(st) {
       + (st.recent != null ? row('Last 6 cleans', st.recent + ' min', st.recent > st.typical * 1.1 ? '📈 taking longer lately' : (st.recent < st.typical * 0.9 ? '📉 quicker lately' : '')) : '')
       + (st.quoted ? row('Quoted', st.quoted + ' min', st.overQuotePct > 0 ? '<span style="color:#b45309;font-weight:700">running ' + st.overQuotePct + '% over</span>' : (st.overQuotePct < 0 ? 'running ' + (-st.overQuotePct) + '% under' : 'right on')) : '')
       + (st.perHour ? row('Per cleaning hour', '$' + st.perHour, 'price ÷ crew hours') : '');
+    if (client && window.PentaCleanPricing) {
+      var _sg = window.PentaCleanPricing.suggest(st, client);
+      h += _sg ? row('Should charge', '$' + _sg.price, st.typical + ' min × $' + _sg.rate + '/cleaner-hr<br>' + _cleanSuggestLine(_sg))
+               : row('Should charge', '—', 'Set your $ per cleaner hour in Admin');
+    }
   }
   h += row('Cleans', st.completed + ' completed · ' + st.cancelled + ' cancelled', (st.firstDate ? 'since ' + d(st.firstDate) : '') + (st.notClosed ? (st.firstDate ? ' · ' : '') + st.notClosed + ' not closed out (no times yet)' : ''));
   if (st.long.length || st.short.length) {
@@ -64251,10 +64333,68 @@ function openAdminScreen() {
   try { renderPhoneIntegrationStatus(); } catch(e){}
   try { renderGeotabIntegrationStatus(); } catch(e){}
   try { renderOfficesStatus(); } catch(e){}
+  try { _loadCleanPricing(); } catch(e){}
   try { _loadClientHealthConfig(); } catch(e){}
   try { _loadGpsVerificationStartDate(); } catch(e){}
   try { _loadPayWeekStartDay(); } catch(e){}
 }
+
+// ─── cs02: Price per cleaner hour (business_settings->'clean_pricing') ───
+// What clients pay now per cleaner-hour, by frequency (median of each
+// client's $/hr), shown next to each box so Tom has a starting point.
+function _cleanPricingNowByFreq() {
+  var out = {}, all = window.PentaCleanStats ? window.PentaCleanStats.all() : {};
+  var list = (window.PentaClients && window.PentaClients.list) ? window.PentaClients.list() : [];
+  var by = { _all: [] };
+  list.forEach(function (c) {
+    if (c.status && c.status !== 'active') return;
+    var s = all[c.id]; if (!s || !s.perHour || s.samples < 2) return;
+    var k = window.PentaCleanPricing.key(c.fc || c.freq);
+    (by[k] = by[k] || []).push(s.perHour); by._all.push(s.perHour);
+  });
+  Object.keys(by).forEach(function (k) {
+    var a = by[k].slice().sort(function (x, y) { return x - y; });
+    if (a.length) out[k] = { med: a[Math.floor(a.length / 2)], n: a.length };
+  });
+  return out;
+}
+async function _loadCleanPricing() {
+  if (!window.PentaCleanPricing) return;
+  var cfg = {};
+  try { cfg = (await window.PentaCleanPricing.load(true)) || {}; } catch (e) {}
+  var now = {}; try { now = _cleanPricingNowByFreq(); } catch (e) {}
+  var fmt = function (k) { var x = now[k]; return x ? 'Clients pay about $' + x.med + ' now (' + x.n + ')' : ''; };
+  var d = document.getElementById('cp-rate-default');
+  if (d) d.value = cfg.per_cleaner_hour || '';
+  var dn = document.getElementById('cp-now-default'); if (dn) dn.textContent = fmt('_all');
+  var rows = document.getElementById('cp-freq-rows');
+  if (rows) {
+    var by = cfg.by_freq || {};
+    rows.innerHTML = CLEAN_PRICE_FREQS.map(function (f) {
+      return '<div class="admin-row"><div class="admin-row-label"><div style="font-size:14px;font-weight:600;line-height:1.3">' + f[1] + '</div>'
+        + '<div style="font-size:11px;color:rgba(255,255,255,0.55);margin-top:3px">' + fmt(f[0]) + '</div></div>'
+        + '<input id="cp-rate-' + f[0] + '" data-freq="' + f[0] + '" type="number" min="0" step="1" inputmode="decimal" placeholder="default" value="' + (by[f[0]] || '') + '" onchange="_saveCleanPricing()" '
+        + 'style="flex:0 0 76px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.18);color:#fff;font-family:\'DM Sans\',sans-serif;font-size:14px;padding:8px;border-radius:8px;text-align:center"></div>';
+    }).join('');
+  }
+}
+async function _saveCleanPricing() {
+  var status = document.getElementById('admin-clean-pricing-status');
+  var pos = function (v) { var n = parseFloat(v); return isNaN(n) || n <= 0 ? null : Math.round(n * 100) / 100; };
+  var next = { per_cleaner_hour: pos((document.getElementById('cp-rate-default') || {}).value), by_freq: {} };
+  CLEAN_PRICE_FREQS.forEach(function (f) {
+    var v = pos((document.getElementById('cp-rate-' + f[0]) || {}).value);
+    if (v) next.by_freq[f[0]] = v;
+  });
+  try {
+    await window.PentaCleanPricing.save(next);
+    if (status) status.textContent = 'Saved.';
+  } catch (e) {
+    if (status) status.textContent = 'Save failed: ' + (e.message || e);
+  }
+}
+window._loadCleanPricing = _loadCleanPricing;
+window._saveCleanPricing = _saveCleanPricing;
 
 // ─── Client Health config (businesses.business_settings->'client_health') ───
 //
@@ -68429,6 +68569,18 @@ function _p3dPage(dir) {
       <div class="admin-row" style="gap:8px">
         <button onclick="openScheduleAuditView()" style="flex:1;background:rgba(79,142,247,0.18);border:1px solid rgba(79,142,247,0.45);color:#bfdbfe;font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;padding:10px 12px;border-radius:10px;cursor:pointer">🔍 Run schedule audit</button>
       </div>
+    </div>
+
+    <!-- cs02: what Tom charges per cleaner per hour (business_settings->'clean_pricing'). -->
+    <div class="admin-sec" id="admin-clean-pricing-sec">
+      <div style="padding:12px 14px 4px;font-size:11px;font-weight:700;color:rgba(255,255,255,0.60);text-transform:uppercase;letter-spacing:0.08em">Price per cleaner hour</div>
+      <div style="padding:0 14px 8px;font-size:12px;color:rgba(255,255,255,0.6);line-height:1.4">What you charge for one cleaner for one hour. 3 cleaners × 1 hour at $50 = $150. Each client's "Should charge" = their typical crew minutes × this rate. Leave a frequency blank to use the default.</div>
+      <div class="admin-row">
+        <div class="admin-row-label"><div style="font-size:14px;font-weight:600;line-height:1.3">Default</div><div id="cp-now-default" style="font-size:11px;color:rgba(255,255,255,0.55);margin-top:3px"></div></div>
+        <input id="cp-rate-default" type="number" min="0" step="1" inputmode="decimal" placeholder="$" onchange="_saveCleanPricing()" style="flex:0 0 76px;background:rgba(255,255,255,0.08);border:1px solid rgba(255,255,255,0.18);color:#fff;font-family:'DM Sans',sans-serif;font-size:14px;padding:8px;border-radius:8px;text-align:center">
+      </div>
+      <div id="cp-freq-rows"></div>
+      <div id="admin-clean-pricing-status" style="padding:0 14px 12px;font-size:12px;color:rgba(255,255,255,0.6)"></div>
     </div>
 
     <!-- Client Health Scoring. Config lives in

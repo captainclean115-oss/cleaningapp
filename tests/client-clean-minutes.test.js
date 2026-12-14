@@ -32,7 +32,7 @@ ok('quoted vs actual', st.quoted === 180 && st.overQuotePct === 0);
 ok('$ per cleaning hour = price / crew hours', st.perHour === 60);
 ok('no outliers called until 4+ timed cleans', S.compute(rows.slice(0, 3).concat([J('2026-05-01', 999)]).slice(0, 3), '2026-12-14').long.length === 0);
 
-ok('summary card on the Job History tab', html.includes('_cleanStatsSummaryHtml(_csStats)') && html.includes('Crew minutes: 3 cleaners × 1 hour = 180'));
+ok('summary card on the Job History tab', html.includes('_cleanStatsSummaryHtml(_csStats, _historyClient)') && html.includes('Crew minutes: 3 cleaners × 1 hour = 180'));
 ok('each clean flagged long / short', html.includes("_ok === 'long'") && html.includes('🔺') && html.includes('🔻'));
 ok('client card shows cleaning minutes', html.includes('<div class="d-label">Cleaning minutes</div>'));
 ok('sort by $ per cleaning hour', html.includes("{ id: 'rate_asc',") && html.includes("case 'rate_asc':"));
