@@ -46,3 +46,30 @@ ok('strip uses the one-pass index, not a filter per cell', html.includes('const 
 ok('card sits under the map, bottom of the page', html.indexOf('id="schedule-inline-map-wrap"') < html.indexOf('<div id="cal-year-rev-slot"></div>') && html.includes("_yrSlot.innerHTML ="));
 ok('jobs load with a stable page order', html.includes(".order('id', { ascending: true })  // yr02"));
 console.log(n + ' passed');
+
+// yr03: the job loader pulls every page (in parallel batches) and the
+// card says "Loading" instead of a partial total until all jobs are in.
+(async () => {
+  const start = html.indexOf('      var allRows = [];\n      var PAGE = 1000;');
+  const end = html.indexOf("      _cache = allRows.map(_transformRow)", start);
+  ok('loader block found', start > 0 && end > start);
+  const body = html.slice(start, end);
+  const TOTAL = 20875; let calls = 0, inFlight = 0, maxInFlight = 0;
+  const sb = { from: () => {
+    const q = { select: () => q, eq: () => q, order: () => q, range: (a, b) => {
+      calls++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
+      return new Promise(r => setTimeout(() => { inFlight--; const rows = []; for (let i = a; i <= Math.min(b, TOTAL - 1); i++) rows.push({ id: i }); r({ data: rows }); }, 5));
+    } };
+    return q;
+  } };
+  const AsyncFunction = (async () => {}).constructor;
+  const fn = new AsyncFunction('sb', 'bid', 'var _hydrating;' + body + ' return allRows;');
+  const rows = await fn(sb, 'b');
+  ok('loader gets all 20,875 jobs', rows.length === TOTAL && rows[TOTAL - 1].id === TOTAL - 1);
+  ok('loader fetches pages several at a time', maxInFlight === 6);
+  ok('loader stops after the last short page', calls <= 24);
+  const loading = ctx._yearRevenueLoadingHtml(2026);
+  ok('card says Loading until every job is in', loading.includes('Loading all cleans') && !loading.includes('$'));
+  ok('board picks the loading card while jobs are still coming in', html.includes('_yrAllIn ? _yearRevenueHtml(') );
+  console.log(n + ' passed (with loader)');
+})();
