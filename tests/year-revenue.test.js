@@ -21,7 +21,12 @@ const ctx = { Object, Math, String, Date,
 vm.createContext(ctx); vm.runInContext(html.slice(s, e), ctx);
 let idx = ctx._calRevenueIndex();
 ok('year total counts only live cleans', idx.byYear['2027'].rev === 350 && idx.byYear['2027'].n === 2);
-ok('cancelled, paused-client and auto-generated left out', !idx.byDate['2027-03-01'].rev && !idx.byDate['2027-02-01'].rev);
+ok('cancelled, paused-client (future) and auto-generated left out', !idx.byDate['2027-03-01'].rev && !idx.byDate['2027-02-01'].rev);
+ctx.jobs.push({ date: '2026-03-01', clientId: 'p', price: 120, team: 'B1' });
+idx = ctx._calRevenueIndex();
+ok('a past clean counts even if the client left later', idx.byYear['2026'].rev === 420);
+ctx.jobs.pop();
+idx = ctx._calRevenueIndex();
 ok('per-day revenue for the strip', idx.byDate['2027-01-04'].rev === 350 && idx.byDate['2027-01-04'].n === 2);
 ok('paused client hidden from the day count too', idx.byDate['2027-03-01'].n === 0);
 ctx.jobs.push({ date: '2027-06-01', clientId: 'a', price: 250, team: 'B1' });
@@ -38,5 +43,6 @@ ok('hidden teams never count', idx.byYear['2027'].rev === 250);
 
 ok('strip runs to Dec 31 next year', html.includes('new Date(today.getFullYear() + 1, 11, 31)'));
 ok('strip uses the one-pass index, not a filter per cell', html.includes('const _dIdx = _revIdx.byDate[dateKey(d)];') && !/for \(let i = 0; i < 365; i\+\+\) \{\s*const d = new Date\(stripStart/.test(html));
-ok('card sits at the bottom of the board', html.includes("innerHTML = stripHtml + bodyHtml + _yearHtml;"));
+ok('card sits under the map, bottom of the page', html.indexOf('id="schedule-inline-map-wrap"') < html.indexOf('<div id="cal-year-rev-slot"></div>') && html.includes("_yrSlot.innerHTML ="));
+ok('jobs load with a stable page order', html.includes(".order('id', { ascending: true })  // yr02"));
 console.log(n + ' passed');
