@@ -170,7 +170,9 @@ async function main() {
     if (j.cancelled) return;
     if (isPastDay && !j.done) return;
     var c = clients[j.clientId];
-    if (c && (c.status === 'paused' || c.status === 'inactive')) return;
+    // yr02: a past clean counts even if the client left later --
+    // paused/inactive only drops today's and future cleans.
+    if (!isPastDay && c && (c.status === 'paused' || c.status === 'inactive')) return;
     var p = (j.price != null) ? j.price : (c && c.current_price != null ? c.current_price : 0);
     expectedTotal += p;
   });

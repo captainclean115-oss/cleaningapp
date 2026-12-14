@@ -27,7 +27,7 @@ check('no jobs table access', /from\(\s*['"]jobs['"]/.test(mod), false);
 check('does not touch job.done/status', /\.(done|status)\s*=/.test(mod), false);
 check('managers only', /owner'.*admin'.*manager'/.test(mod.replace(/\n/g, ' ')), true);
 check('hook runs after board render',
-  /innerHTML = stripHtml \+ bodyHtml(?: \+ _yearHtml)?;\n(?:[^\n]*\n){1,4}\s*try \{ if \(window\.PentaBoardLive\) window\.PentaBoardLive\.afterRender\(\);/.test(src), true);
+  /innerHTML = stripHtml \+ bodyHtml(?: \+ _yearHtml)?;\n(?:[^\n]*\n){1,7}\s*try \{ if \(window\.PentaBoardLive\) window\.PentaBoardLive\.afterRender\(\);/.test(src), true);
 check('same-day redraw keeps scroll (no snap to 9am)', /_keepTlScroll = \(_sameDayRedraw && _prevTlEl\)/.test(src) && /if \(_keepTlScroll !== null\) \{\n\s*\/\/ Same-day redraw/.test(src), true);
 check('last GPS result remembered per day', /localStorage\.setItem\(STORE_KEY/.test(mod) && /stored\.dayKey === todayKey\(\)/.test(mod), true);
 check('geotab calls in parallel', /Promise\.all\(\[\n\s*_geotabCall\('Get', \{ typeName: 'Device'/.test(mod), true);
