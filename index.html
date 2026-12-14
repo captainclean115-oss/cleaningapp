@@ -33657,6 +33657,9 @@ function _showDayOffCategoryPicker(employeeId, dateStr, overlay, sheet, currentD
     'color:var(--text);font-family:DM Sans,sans-serif;font-size:14px;padding:10px 12px;border-radius:10px;margin-bottom:12px;outline:none';
   newBody.appendChild(notesInput);
 
+  // do01: the sheet opens under the finger -- a double tap on "🏖 Off"
+  // must not land on a reason and save it.
+  const _openedAt = Date.now();
   DAY_OFF_CATEGORIES.forEach(function(cat) {
     const isCurrent = currentDayOff && currentDayOff.status_type === cat;
     const btn = document.createElement('button');
@@ -33668,6 +33671,7 @@ function _showDayOffCategoryPicker(employeeId, dateStr, overlay, sheet, currentD
     btn.innerHTML = '<span style="font-family:DM Sans,sans-serif;font-size:15px;font-weight:600;color:var(--text)">' + _adminEsc(DAY_OFF_CATEGORY_LABELS[cat]) + '</span>' +
       (isCurrent ? '<span style="font-size:11px;color:var(--red);margin-left:auto">Current</span>' : '');
     btn.addEventListener('click', function() {
+      if (Date.now() - _openedAt < DAY_OFF_TAP_GUARD_MS) return;
       var notesVal = notesInput.value.trim();
       confirmTeamAssign(employeeId, dateStr, 'OFF', overlay, { status_type: cat, notes: notesVal || null });
     });
@@ -33695,6 +33699,46 @@ function _showDayOffCategoryPicker(employeeId, dateStr, overlay, sheet, currentD
 // field, same confirmTeamAssign/assignEmployee write path), just
 // without requiring the team-list step first. Builds its own bare
 // overlay/sheet since there's no existing picker modal to swap into.
+// do01: Day Off tap guard + Undo.
+var DAY_OFF_TAP_GUARD_MS = 700;
+function _showUndoToast(msg, onUndo) {
+  if (!document.body) return;
+  var old = document.getElementById('penta-undo-toast'); if (old) old.remove();
+  var el = document.createElement('div');
+  el.id = 'penta-undo-toast';
+  el.style.cssText = "position:fixed;left:50%;bottom:calc(env(safe-area-inset-bottom,0px) + 24px);transform:translateX(-50%);z-index:10001;display:flex;align-items:center;gap:14px;background:rgba(30,33,48,0.96);color:#fff;padding:12px 14px 12px 16px;border-radius:12px;font-family:'DM Sans',sans-serif;font-size:15px;box-shadow:0 6px 24px rgba(0,0,0,0.3);max-width:92vw";
+  var t = document.createElement('span'); t.textContent = msg; el.appendChild(t);
+  var b = document.createElement('button');
+  b.textContent = 'Undo';
+  b.style.cssText = "background:#fff;color:#1e2130;border:none;border-radius:8px;padding:8px 14px;font-family:'DM Sans',sans-serif;font-size:15px;font-weight:800;cursor:pointer;flex:0 0 auto";
+  b.addEventListener('click', function () { el.remove(); onUndo(); });
+  el.appendChild(b);
+  document.body.appendChild(el);
+  setTimeout(function () { if (el.parentNode) el.remove(); }, 10000);
+}
+async function _undoDayOff(employeeId, dateStr, prevTeam, prevDetail, writePromise) {
+  try { await writePromise; } catch (e) { return; } // failed write already rolled back
+  try {
+    if (prevTeam !== undefined && prevTeam !== null) {
+      await assignEmployee(employeeId, prevTeam, dateStr, prevDetail || undefined);
+    } else {
+      var key = dateStr + '_' + employeeId;
+      delete dailyAssignments[key];
+      delete dailyAssignmentDetails[key];
+      saveDailyAssignments();
+      if (window.PentaAssignments) await window.PentaAssignments.unassign(dateStr, 'OFF', employeeId);
+    }
+    try { renderTeamManager(); } catch (e) {}
+    try { recalcTeamTimes(getEmployeeTeam(employeeId, dateStr), dateStr); } catch (e) {}
+    try { _refreshCalIfActive(); } catch (e) {}
+    try { _hrsMaybeRefreshForDate(dateStr); } catch (e) {}
+    if (typeof showToast === 'function') showToast('Undone', 'success');
+  } catch (e) {
+    console.warn('[undoDayOff] failed', e);
+    if (typeof showToast === 'function') showToast('Undo did not save: ' + (e && e.message ? e.message : 'unknown error'), 'error');
+  }
+}
+
 function openDayOffPicker(employeeId, dateStr) {
   // PR #140 — same dedupe as editEmployeeAssignment; shares the same id
   // since only one of these two entry points should ever be on screen.
@@ -33902,7 +33946,17 @@ function confirmTeamAssign(employeeId, dateStr, team, overlay, extra) {
     : (team === 'OFF' ? 'Day Off' : team);
   var dateLabel = new Date(dateStr + 'T00:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
 
+  var _undoKey = dateStr + '_' + employeeId;
+  var _undoPrevTeam = typeof dailyAssignments !== 'undefined' ? dailyAssignments[_undoKey] : undefined;
+  var _undoPrevDetail = typeof dailyAssignmentDetails !== 'undefined' ? dailyAssignmentDetails[_undoKey] : undefined;
   var writePromise = assignEmployee(employeeId, team, dateStr, extra);
+  if (team === 'OFF') {
+    try {
+      _showUndoToast(emp.name + ' marked off ' + dateLabel.replace(/,.*$/, '') + (extra && extra.status_type ? ' (' + DAY_OFF_CATEGORY_LABELS[extra.status_type] + ')' : ''), function () {
+        _undoDayOff(employeeId, dateStr, _undoPrevTeam, _undoPrevDetail, writePromise);
+      });
+    } catch (e) { console.warn('[confirmTeamAssign] undo toast failed (non-fatal)', e); }
+  }
 
   // PR #140 — the user-visible response (closing the modal + the
   // optimistic repaint) must happen unconditionally, before any
