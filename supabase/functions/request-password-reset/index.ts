@@ -195,11 +195,10 @@ serve(async (req) => {
     return json(200, GENERIC_RESPONSE);
   }
 
+  // mig 143: look up only this one phone number (was: every company's
+  // active employees, filtered here).
   const { data: matches, error: lookupErr } = await admin
-    .from("employees")
-    .select("id, phone, business_id, status, auth_user_id")
-    .eq("status", "active")
-    .not("phone", "is", null);
+    .rpc("login_employees_by_phone", { p_last10: normalized });
   if (lookupErr) {
     console.error("[request-password-reset] employees lookup failed:", lookupErr);
     // A genuine infrastructure failure, not "phone not found" -- still

@@ -4,8 +4,8 @@
 //   Tom talks to Claire. Claire routes to specialists by direct function
 //   call, every intended action is gated (shadow / approval / blocked), and
 //   the reply says exactly what is waiting for Tom.
-// POST { op: "run_agent", business_id, agent, task }     (x-agents-secret)
-//   Scheduled / webhook / test runs of any agent in shadow mode.
+// POST { op: "run_agent", agent, task }                  (owner JWT)
+//   Test runs of one agent in shadow mode, for the caller's own company.
 // POST { op: "health" }                                    (any signed-in manager)
 import { createClient } from "npm:@supabase/supabase-js@2.39.3";
 import { MODEL, REGISTRY, runAgent, type RunContext } from "./framework.ts";
@@ -21,7 +21,7 @@ const SERVICE_KEY = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
 const cors = {
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey, x-client-info, x-agents-secret",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, apikey, x-client-info",
 };
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { ...cors, "Content-Type": "application/json" } });
@@ -70,25 +70,9 @@ Deno.serve(async (req) => {
   try { body = await req.json(); } catch { return json(400, { error: "Invalid JSON body" }); }
   const op = String(body.op || "");
 
-  // ── internal (cron / webhook / test) ──
-  const secret = req.headers.get("x-agents-secret");
-  if (secret) {
-    const { data: okSecret } = await admin.rpc("agent_verify_internal_secret", { p_secret: secret });
-    if (!okSecret) return json(401, { error: "Bad secret" });
-    if (op !== "run_agent") return json(400, { error: "Unknown internal op" });
-    const businessId = String(body.business_id || "");
-    const agent = String(body.agent || "") as AgentName;
-    const task = String(body.task || "").slice(0, MAX_MESSAGE);
-    if (!UUID_RE.test(businessId) || !REGISTRY.has(agent) || !task) return json(400, { error: "business_id, agent and task are required" });
-    try {
-      const ctx = await loadContext(businessId, null, body.trigger === "test" ? "test" : "cron", null);
-      const r = await runAgent(ctx, agent, task, { trigger: ctx.trigger });
-      return json(200, { run_id: r.runId, reply: r.text, actions: r.actions });
-    } catch (e) {
-      console.error("[penta-agents] run_agent failed:", (e as Error).message);
-      return json(500, { error: "Agent run failed" });
-    }
-  }
+  // Security review Dec 2026: the shared-secret path (x-agents-secret +
+  // business_id from the request body) is removed. Every call now needs a
+  // signed-in owner/manager, and the company always comes from that login.
 
   // ── Tom / managers (JWT) ──
   const jwt = (req.headers.get("Authorization") || "").replace(/^Bearer\s+/i, "").trim();
@@ -118,6 +102,21 @@ Deno.serve(async (req) => {
     } catch (e) {
       console.error("[penta-agents] draft_text_replies failed:", (e as Error).message);
       return json(500, { error: "Claire could not draft replies right now. Try again in a minute." });
+    }
+  }
+  if (op === "run_agent") {
+    // Test / manual runs of one agent, shadow mode, for the caller's own company only.
+    if (String(user.role) !== "owner") return json(403, { error: "Owners only" });
+    const agent = String(body.agent || "") as AgentName;
+    const task = String(body.task || "").slice(0, MAX_MESSAGE);
+    if (!REGISTRY.has(agent) || !task) return json(400, { error: "agent and task are required" });
+    try {
+      const ctx = await loadContext(user.business_id, user.id, "test", null);
+      const r = await runAgent(ctx, agent, task, { trigger: ctx.trigger });
+      return json(200, { run_id: r.runId, reply: r.text, actions: r.actions });
+    } catch (e) {
+      console.error("[penta-agents] run_agent failed:", (e as Error).message);
+      return json(500, { error: "Agent run failed" });
     }
   }
   if (op !== "ask") return json(400, { error: "Unknown op" });

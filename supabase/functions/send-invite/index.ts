@@ -220,14 +220,17 @@ serve(async (req) => {
   const callerRateKey = `invite:caller:${callerAuthId}`;
   const empCheck = await admin.rpc("rate_limit_check", { p_key: employeeRateKey, p_max: 5, p_window_seconds: 3600 });
   if (empCheck.error) {
+    // Fail CLOSED (invites send a text).
     console.error("[send-invite] rate_limit_check (employee) failed:", empCheck.error);
-  } else if (empCheck.data === false) {
+    return json(503, { error: "Could not send the invite right now. Try again shortly." });
+  } else if (empCheck.data !== true) {
     return json(429, { error: "Too many invites sent to this person recently. Try again later." });
   }
   const callerCheck = await admin.rpc("rate_limit_check", { p_key: callerRateKey, p_max: 100, p_window_seconds: 3600 });
   if (callerCheck.error) {
     console.error("[send-invite] rate_limit_check (caller) failed:", callerCheck.error);
-  } else if (callerCheck.data === false) {
+    return json(503, { error: "Could not send the invite right now. Try again shortly." });
+  } else if (callerCheck.data !== true) {
     return json(429, { error: "Rate limit reached -- try again in a few minutes." });
   }
 
