@@ -76,7 +76,7 @@ serve(async (req) => {
     auth: { persistSession: false, autoRefreshToken: false },
   });
   const { data: userRow, error: userErr } = await admin
-    .from("users").select("business_id").eq("id", callerId).maybeSingle();
+    .from("users").select("business_id").eq("auth_user_id", callerId).maybeSingle();
   if (userErr) {
     console.error("[translate-message] users lookup failed:", userErr.message);
     return json(500, { error: "Could not verify caller" });

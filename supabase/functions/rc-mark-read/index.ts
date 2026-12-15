@@ -156,7 +156,7 @@ serve(async (req) => {
   const admin = createClient(SUPABASE_URL, SERVICE_KEY, {
     auth: { persistSession: false, autoRefreshToken: false },
   });
-  const userRow = await admin.from("users").select("business_id, role").eq("id", callerAuthId).maybeSingle();
+  const userRow = await admin.from("users").select("business_id, role").eq("auth_user_id", callerAuthId).maybeSingle();
   const businessId = userRow.data?.business_id;
   if (!businessId) return json(403, { error: "No tenant for caller" });
   // Security: the business SMS inbox is a manager-tier feature (Messages

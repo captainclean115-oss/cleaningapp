@@ -264,7 +264,7 @@ serve(async (req) => {
     if (!callerData.user) return json(401, { error: "Invalid JWT (no user)" });
     const callerAuthId = callerData.user.id;
 
-    const userRow = await admin.from("users").select("business_id, role").eq("id", callerAuthId).maybeSingle();
+    const userRow = await admin.from("users").select("business_id, role").eq("auth_user_id", callerAuthId).maybeSingle();
     businessId = userRow.data?.business_id;
     if (!businessId) return json(403, { error: "No tenant for caller" });
     // Security: the business SMS inbox is a manager-tier feature (Messages

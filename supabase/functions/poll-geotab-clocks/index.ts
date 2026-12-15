@@ -449,7 +449,7 @@ serve(async (req) => {
     const caller = createClient(SUPABASE_URL, ANON_KEY);
     const { data: callerData, error: callerErr } = await caller.auth.getUser(jwt);
     if (callerErr || !callerData.user) return json(401, { error: "Invalid JWT" });
-    const userRow = await admin.from("users").select("business_id, role").eq("id", callerData.user.id).maybeSingle();
+    const userRow = await admin.from("users").select("business_id, role").eq("auth_user_id", callerData.user.id).maybeSingle();
     const userBusinessId = userRow.data?.business_id as string | undefined;
     const userRole = userRow.data?.role as string | undefined;
     if (!userBusinessId || !userRole || !MANAGER_ROLES.has(userRole)) {

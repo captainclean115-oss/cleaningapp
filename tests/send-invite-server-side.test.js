@@ -64,7 +64,7 @@ function extractFn(startMarker) {
   check('the text message is built from employee.first_name + businessName + link -- never from payload', /const text = `Hi \$\{firstName\}, \$\{businessName\} set up your Penta account\. Create your password here: \$\{link\}`/.test(src), true);
   check('the phone sent to RC comes from the EMPLOYEE ROW (normalized), never from payload', /sendInviteText\(admin, callerBusinessId, normalized, text\)/.test(src), true);
   check('role check is exactly owner or manager (not employee, not any other role)', /callerRole !== "owner" && callerRole !== "manager"/.test(src), true);
-  check('role is read from the caller\'s OWN users row via their verified auth id, never from the request payload', /admin\.from\("users"\)\.select\("business_id, role"\)\.eq\("id", callerAuthId\)/.test(src), true);
+  check('role is read from the caller\'s OWN users row via their verified auth id, never from the request payload', /admin\.from\("users"\)\.select\("business_id, role"\)\.eq\("auth_user_id", callerAuthId\)/.test(src), true);
   check('cross-tenant check: the employee\'s own business_id must match the caller\'s', /employee\.business_id !== callerBusinessId/.test(src), true);
   check('the success response contains ONLY { success: true } -- no token, no link, no phone', /return json\(200, \{ success: true \}\);/.test(src), true);
   // Precise check: extract every `return json(STATUS, { ... })` call's
