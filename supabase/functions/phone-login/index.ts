@@ -129,11 +129,11 @@ serve(async (req) => {
     p_key: lockoutKey, p_max_calls: 5, p_window_seconds: 900,
   });
   if (lockoutCheck.error) {
+    // Fail CLOSED: if the limiter can't be checked, don't allow unlimited
+    // password guesses.
     console.error("[phone-login] check_rate_limit failed:", lockoutCheck.error);
-    // Fail OPEN on a rate-limiter malfunction -- same convention as
-    // send-sms: a transient DB issue must not lock everyone out. (Each
-    // attempt still needs the real password via signInWithPassword.)
-  } else if (lockoutCheck.data === false) {
+    return json(503, { error: "Could not sign in right now. Please try again." });
+  } else if (lockoutCheck.data !== true) {
     return json(429, { error: LOCKOUT_MSG });
   }
 
@@ -143,11 +143,10 @@ serve(async (req) => {
 
   if (!normalized) return fail();
 
+  // mig 143: look up only this one phone number (was: every company's
+  // active employees, filtered here).
   const { data: matches, error: lookupErr } = await admin
-    .from("employees")
-    .select("id, phone, business_id, status, auth_user_id")
-    .eq("status", "active")
-    .not("phone", "is", null);
+    .rpc("login_employees_by_phone", { p_last10: normalized });
   if (lookupErr) {
     console.error("[phone-login] employees lookup failed:", lookupErr);
     return json(500, { error: "Could not sign in right now. Please try again." });

@@ -210,8 +210,10 @@ serve(async (req) => {
     p_key: userRateKey, p_max: USER_LIMIT, p_window_seconds: 3600,
   });
   if (userCheck.error) {
+    // Fail CLOSED: no texts go out when the limit can't be checked.
     console.error("[send-sms] rate_limit_check (user) failed:", userCheck.error);
-  } else if (userCheck.data === false) {
+    return json(503, { error: "rate_limiter_unavailable", detail: "Texting is paused for a moment. Try again shortly." });
+  } else if (userCheck.data !== true) {
     return json(429, {
       error:  "rate_limit_exceeded",
       detail: `Per-user limit ${USER_LIMIT}/hr exceeded for send-sms`,
@@ -222,7 +224,8 @@ serve(async (req) => {
   });
   if (tenantCheck.error) {
     console.error("[send-sms] rate_limit_check (tenant) failed:", tenantCheck.error);
-  } else if (tenantCheck.data === false) {
+    return json(503, { error: "rate_limiter_unavailable", detail: "Texting is paused for a moment. Try again shortly." });
+  } else if (tenantCheck.data !== true) {
     return json(429, {
       error:  "rate_limit_exceeded",
       detail: `Per-tenant SMS limit ${TENANT_LIMIT}/hr exceeded`,

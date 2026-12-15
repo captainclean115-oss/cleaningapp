@@ -27,7 +27,8 @@ check('accept-invite only deletes orphan rows with no auth_user_id', /\.delete\(
 
 for (const name of ['phone-login', 'request-password-reset']) {
   const s = FN(name);
-  check(name + ' selects employees.phone', /\.select\("[^"]*\bphone\b[^"]*"\)/.test(s));
+  // mig 143: one-number lookup instead of every company's employees
+  check(name + ' looks up one phone number only', /rpc\("login_employees_by_phone", \{ p_last10: normalized \}\)/.test(s) && !/\.from\("employees"\)\s*\.select\("id, phone/.test(s));
   check(name + ' resolves auth email via auth_user_id (getUserById)', /getUserById\(/.test(s) && !/email: emp\.email/.test(s));
   check(name + ' uses the atomic check_rate_limit RPC', /rpc\("check_rate_limit"/.test(s));
 }
