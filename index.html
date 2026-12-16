@@ -8376,7 +8376,7 @@ window.PentaSettings = (function() {
       var uid = await _authUserId();
       if (!uid) { _loading = null; return false; }
 
-      var res = await sb.from('users').select('settings').eq('id', uid).maybeSingle();
+      var res = await sb.from('users').select('settings').eq('auth_user_id', uid).maybeSingle();
       if (res.error) {
         console.warn('[PentaSettings] load error', res.error);
         _loading = null;
@@ -8405,7 +8405,7 @@ window.PentaSettings = (function() {
 
       if (pushedAny) {
         var merged = Object.assign({}, dbSettings, pushUp);
-        var up = await sb.from('users').update({ settings: merged }).eq('id', uid);
+        var up = await sb.from('users').update({ settings: merged }).eq('auth_user_id', uid);
         if (up.error) console.warn('[PentaSettings] backfill push-up failed', up.error);
         else { _cache = merged; }
       }
@@ -8470,10 +8470,10 @@ window.PentaSettings = (function() {
     // Read-modify-write because Postgres jsonb update is atomic per-row;
     // settings is small so the round-trip cost is negligible.
     try {
-      var cur = await sb.from('users').select('settings').eq('id', uid).maybeSingle();
+      var cur = await sb.from('users').select('settings').eq('auth_user_id', uid).maybeSingle();
       var s = (cur.data && cur.data.settings) || {};
       s[key] = value;
-      var res = await sb.from('users').update({ settings: s }).eq('id', uid);
+      var res = await sb.from('users').update({ settings: s }).eq('auth_user_id', uid);
       if (res.error) { console.warn('[PentaSettings] set DB write failed', res.error); return false; }
       return true;
     } catch (e) { console.warn('[PentaSettings] set threw', e); return false; }
@@ -8487,10 +8487,10 @@ window.PentaSettings = (function() {
     var uid = await _authUserId();
     if (!uid) return false;
     try {
-      var cur = await sb.from('users').select('settings').eq('id', uid).maybeSingle();
+      var cur = await sb.from('users').select('settings').eq('auth_user_id', uid).maybeSingle();
       var s = (cur.data && cur.data.settings) || {};
       if (key in s) { delete s[key]; }
-      var res = await sb.from('users').update({ settings: s }).eq('id', uid);
+      var res = await sb.from('users').update({ settings: s }).eq('auth_user_id', uid);
       if (res.error) console.warn('[PentaSettings] remove DB write failed', res.error);
       return !res.error;
     } catch (e) { return false; }

@@ -94,7 +94,7 @@ serve(async (req) => {
   // from the request payload. Owner/admin only -- stricter than
   // send-invite's owner/manager gate, since this writes directly to
   // auth.users.
-  const callerRow = await admin.from("users").select("business_id, role").eq("id", callerAuthId).maybeSingle();
+  const callerRow = await admin.from("users").select("business_id, role").eq("auth_user_id", callerAuthId).maybeSingle();
   const callerBusinessId = callerRow.data?.business_id;
   if (!callerBusinessId) return json(403, { error: "No tenant for caller" });
   const callerRole = callerRow.data?.role;

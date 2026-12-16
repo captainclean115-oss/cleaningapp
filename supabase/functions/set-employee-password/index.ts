@@ -75,7 +75,7 @@ serve(async (req) => {
   const { data: callerUser, error: callerUserErr } = await admin
     .from("users")
     .select("id, business_id, role")
-    .eq("id", callerId)
+    .eq("auth_user_id", callerId)
     .maybeSingle();
 
   if (callerUserErr || !callerUser) return json(403, { error: "Caller not found in users table" });

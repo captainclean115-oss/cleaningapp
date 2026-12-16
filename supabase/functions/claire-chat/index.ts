@@ -182,7 +182,7 @@ serve(async (req) => {
   // note translation), but plain employees get the restricted allowlist
   // (Haiku only, no tools, lower max_tokens) -- see buildUpstreamBody.
   const { data: userRow, error: userErr } = await admin
-    .from("users").select("business_id, role").eq("id", callerAuthId).maybeSingle();
+    .from("users").select("business_id, role").eq("auth_user_id", callerAuthId).maybeSingle();
   if (userErr) {
     console.error("[claire-chat] users lookup failed:", userErr.message);
     return json(500, { error: "Could not verify caller" });

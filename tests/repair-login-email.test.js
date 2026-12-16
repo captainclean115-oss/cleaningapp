@@ -145,7 +145,7 @@ function stripTypes(tsSrc, oldSig, newSig, label) {
 
   check('verify-jwt is ON (the default) -- the deploy comment carries no --no-verify-jwt flag', /Deploy with: supabase functions deploy repair-login-email --project-ref wymoezilyjmyibmuqqmr\n/.test(repairSrc) && !/repair-login-email[^\n]*--no-verify-jwt/.test(repairSrc), true);
 
-  check('role is read from the caller\'s OWN users row via their verified auth id, never from the request payload', /admin\.from\("users"\)\.select\("business_id, role"\)\.eq\("id", callerAuthId\)/.test(repairSrc), true);
+  check('role is read from the caller\'s OWN users row via their verified auth id, never from the request payload', /admin\.from\("users"\)\.select\("business_id, role"\)\.eq\("auth_user_id", callerAuthId\)/.test(repairSrc), true);
   check('non-owner/non-admin callers are rejected -- role check is exactly owner or admin (no manager, no dispatcher)', /callerRole !== "owner" && callerRole !== "admin"/.test(repairSrc), true);
   check('the role check happens BEFORE the employee row is ever loaded', repairSrc.indexOf('callerRole !== "owner" && callerRole !== "admin"') < repairSrc.indexOf('.from("employees")'), true);
 
