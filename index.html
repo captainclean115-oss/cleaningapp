@@ -42824,11 +42824,11 @@ function updateMapMarkers() {
   });
 
   // Plot stop markers from each team's trips with client names
-  var todayKey = dateKey(new Date());
+  var _mapViewKeys = _gpsViewJobDateKeys();
   gpsVehicles.forEach(function(v) {
     if (!v.trips || !v.trips.length) return;
     var color = v.color || '#6b7280';
-    var teamJobs = jobs.filter(function(j){ return j.date === todayKey && j.team === v.team; });
+    var teamJobs = jobs.filter(function(j){ return _mapViewKeys[j.date] && j.team === v.team && !j.cancelled; });
     var sortedTrips = v.trips.slice().sort(function(a,b){ return new Date(a.start) - new Date(b.start); });
 
     sortedTrips.forEach(function(t) {
@@ -44244,6 +44244,30 @@ function matchStopToClientGeo(lat, lng, addr, teamJobs, team) {
   return { name: matchObj.name, id: matchObj.id, confidence: scheduledFallback ? 'high' : 'medium', scheduled: scheduledFallback, distFt: null };
 }
 
+// Date keys (YYYY-MM-DD) whose scheduled jobs the Live tab should match
+// GPS stops against: the picked day in "Last 24 hours" mode, every day in
+// the window for the multi-day modes. Was always today's key, so a past
+// day's stops were compared with today's schedule.
+function _gpsViewJobDateKeys() {
+  var keys = {};
+  var mode = window._gpsActivityWindowMode || '24h';
+  var r = window._gpsViewRange;
+  if (mode !== '24h' && r && r.from && r.to) {
+    var tz = (typeof _pentaBusinessTimezone === 'function') ? _pentaBusinessTimezone() : undefined;
+    var fmt = function (d) { return d.toLocaleDateString('en-CA', tz ? { timeZone: tz } : {}); };
+    var endKey = fmt(r.to);
+    for (var t = r.from.getTime(), n = 0; n < 400; t += 86400000, n++) {
+      var k = fmt(new Date(t));
+      keys[k] = true;
+      if (k >= endKey) break;
+    }
+    keys[endKey] = true;
+    return keys;
+  }
+  keys[dateKey(getGPSDate())] = true;
+  return keys;
+}
+
 // Get selected date for GPS queries
 function getGPSDate() {
   const picker = document.getElementById('gps-date-picker');
@@ -44670,6 +44694,7 @@ async function _loadGPSDataInner() {
       resultsLimit: tripLimit
     });
     window._gpsActivityWindowMode = actWindow;
+    window._gpsViewRange = { from: fromDate, to: toDate };
     window._gpsTripsMaybeTruncated = trips.length >= tripLimit;
 
     // Group trips by device
@@ -45189,7 +45214,7 @@ function renderGPS() {
       <div class="gps-stat-val" style="color:var(--amber)">${stopped}</div>
     </div>
     <div class="gps-stat">
-      <div class="gps-stat-label">Trips ${_isRollingView ? _actLabel : 'Today'}</div>
+      <div class="gps-stat-label">Trips ${_isRollingView ? _actLabel : (dateKey(getGPSDate()) === dateKey(new Date()) ? 'Today' : getGPSDate().toLocaleDateString('en-US', { month: 'short', day: 'numeric' }))}</div>
       <div class="gps-stat-val">${totalJobs}</div>
     </div>`;
 
@@ -45219,12 +45244,12 @@ function renderGPS() {
 
   // Vehicle cards
   document.getElementById('gps-vehicles').innerHTML = gpsVehicles.map(v => {
-    const todayKey = dateKey(new Date());
+    const _viewKeys = _gpsViewJobDateKeys();
     // Cancelled jobs aren't "on the schedule" -- excluding them here
     // keeps a GPS stop near that address from silently reading as
     // "scheduled" (matchStopToClientGeo's scheduled/UNSCHEDULED check
     // reads straight off this list) and keeps the completed-count sane.
-    const teamJobs = jobs.filter(j => j.date === todayKey && j.team === v.team && !j.cancelled);
+    const teamJobs = jobs.filter(j => _viewKeys[j.date] && j.team === v.team && !j.cancelled);
     const completedJobs = teamJobs.filter(j => j.done).length;
     const isExp = gpsExpanded[v.id];
 
@@ -45341,7 +45366,7 @@ function renderGPS() {
         <div class="tvc-status">
           <span class="tvc-moving ${v.isMoving?'yes':'no'}">${v.isMoving?'Moving':'Stopped'}</span>
           ${v.isMoving ? `<span class="tvc-speed">${v.speed} mph</span>` : ''}
-          ${teamJobs.length > 0 ? `<span style="font-size:11px;color:var(--muted)">${completedJobs}/${teamJobs.length} jobs</span>` : ''}
+          ${teamJobs.length > 0 && !_isRollingView ? `<span style="font-size:11px;color:var(--muted)">${completedJobs}/${teamJobs.length} jobs</span>` : ''}
         </div>
       </div>
       ${v.id != null ? `<div id="gps-device-menu-${_adminEsc(String(v.id))}" style="display:none;padding:8px 14px;border-top:1px solid var(--border);background:var(--surface2)" onclick="event.stopPropagation()">
