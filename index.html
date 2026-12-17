@@ -19795,7 +19795,9 @@ window.PentaMoveGuard = (function () {
     } catch (e) { console.warn('[PentaMoveGuard] afterShift failed', e); }
   }
 
-  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, status: status, dotHtml: dotHtml, showPrefs: showPrefs, nextJobFor: nextJobFor, evaluate: evaluate, timeWindow: timeWindow, _findOfficeNotice: findOfficeNotice, _askText: askText };
+  // dg01: warm the office-texts cache when a drag starts (fire and forget).
+  function prefetch() { try { officeTexts().catch(function () {}); } catch (e) {} }
+  return { review: review, reviewBatch: reviewBatch, afterShift: afterShift, status: status, dotHtml: dotHtml, showPrefs: showPrefs, nextJobFor: nextJobFor, evaluate: evaluate, timeWindow: timeWindow, prefetch: prefetch, _findOfficeNotice: findOfficeNotice, _askText: askText };
 })();
 
 async function saveJob() {
@@ -60571,6 +60573,7 @@ function jobDragStart(e, el) {
   _dragTimer = setTimeout(function() {
     _dragActive = true;
     _dragMoved = true;
+    try { if (window.PentaMoveGuard && window.PentaMoveGuard.prefetch) window.PentaMoveGuard.prefetch(); } catch (e) {}
     var jobId = el.getAttribute('data-jid');
     _dragJob = jobs.find(function(j){ return j.id === jobId; });
     if (!_dragJob) return;
@@ -60729,17 +60732,27 @@ async function jobDragEnd(e) {
   }
   if (newTeam) _dragJob.team = newTeam;
 
-  // Move safeguard: check the client's preferences / notices before saving.
-  if (window.PentaMoveGuard && (_dragJob.team !== _dragOrigTeam || _dragJob.time !== _dragOrigTime)) {
-    var _gJob = _dragJob;
+  // dg01: show the clean where it was dropped right away. The checks and
+  // the save below can take seconds; the board used to keep the old spot
+  // until they finished. A cancel below puts it back.
+  if (_dragJob.team !== _dragOrigTeam || _dragJob.time !== _dragOrigTime) {
     if (_dragClone) { _dragClone.remove(); _dragClone = null; }
     if (_dragEl) _dragEl.style.opacity = '';
+    document.querySelectorAll('[data-drag-team]').forEach(function(r){ r.style.background = 'var(--surface2)'; });
+    try { renderCal(); } catch (e) { console.warn('[drag] optimistic render failed', e); }
+  }
+  var _thisJob = _dragJob;
+  if (_dragClone) { _dragClone.remove(); _dragClone = null; }
+  if (_dragEl) _dragEl.style.opacity = '';
+  _dragActive = false; _dragJob = null; _dragEl = null; _dragSnappedMins = null;
+
+  // Move safeguard: check the client's preferences / notices before saving.
+  if (window.PentaMoveGuard && (_thisJob.team !== _dragOrigTeam || _thisJob.time !== _dragOrigTime)) {
+    var _gJob = _thisJob;
     var _gDecision = await window.PentaMoveGuard.review(_gJob, { team: _dragOrigTeam, time: _dragOrigTime, date: _gJob.date }, { source: 'drag' });
-    _dragJob = _gJob;
     if (_gDecision.action === 'cancel') {
       _gJob.team = _dragOrigTeam; _gJob.time = _dragOrigTime; _gJob.endTime = _dragOrigEndTime; _gJob.flexible = _dragOrigFlex;
       document.querySelectorAll('[data-drag-team]').forEach(function(r){ r.style.background = 'var(--surface2)'; });
-      _dragActive = false; _dragJob = null; _dragEl = null; _dragSnappedMins = null;
       renderCal();
       return;
     }
@@ -60753,12 +60766,12 @@ async function jobDragEnd(e) {
     }
   }
 
-  var _movedTeam = _dragJob.team;
-  var _movedDate = _dragJob.date;
-  var _movedId = _dragJob.id;
-  var _movedTime = _dragJob.time;
-  var _movedEndTime = _dragJob.endTime;
-  var _movedFlex = _dragJob.flexible;
+  var _movedTeam = _thisJob.team;
+  var _movedDate = _thisJob.date;
+  var _movedId = _thisJob.id;
+  var _movedTime = _thisJob.time;
+  var _movedEndTime = _thisJob.endTime;
+  var _movedFlex = _thisJob.flexible;
 
   saveJobs();
   if (navigator.vibrate) navigator.vibrate(30);
@@ -60768,14 +60781,7 @@ async function jobDragEnd(e) {
     patch: { team: _movedTeam, time: _movedTime, endTime: _movedEndTime, flexible: _movedFlex, date: _movedDate }
   });
 
-  // Cleanup
-  if (_dragClone) { _dragClone.remove(); _dragClone = null; }
-  if (_dragEl) _dragEl.style.opacity = '';
-  document.querySelectorAll('[data-drag-team]').forEach(function(r){ r.style.background = 'var(--surface2)'; });
-  _dragActive = false;
-  _dragJob = null;
-  _dragEl = null;
-  _dragSnappedMins = null;
+  // Cleanup: drag state was already released right after the drop (dg01).
 
   // Recalculate subsequent job times based on drive time. recalcTeamTimes
   // always renders exactly once synchronously (even when it no-ops on the
