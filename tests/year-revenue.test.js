@@ -56,18 +56,27 @@ console.log(n + ' passed');
   const body = html.slice(start, end);
   const TOTAL = 20875; let calls = 0, inFlight = 0, maxInFlight = 0;
   const sb = { from: () => {
-    const q = { select: () => q, eq: () => q, order: () => q, range: (a, b) => {
+    // sl01: the loader asks for the window around today first, then the
+    // rest; the mock splits the 20,875 rows 3,000 / 17,875 the same way.
+    let part = null;
+    const q = { select: () => q, eq: () => q, order: () => q,
+      gte: () => { part = 'in'; return q; }, lte: () => q, or: () => { part = 'out'; return q; },
+      range: (a, b) => {
+      const myPart = part; part = null;
+      const lo = myPart === 'out' ? 3000 : 0, hi = myPart === 'in' ? 3000 : TOTAL;
       calls++; inFlight++; maxInFlight = Math.max(maxInFlight, inFlight);
-      return new Promise(r => setTimeout(() => { inFlight--; const rows = []; for (let i = a; i <= Math.min(b, TOTAL - 1); i++) rows.push({ id: i }); r({ data: rows }); }, 5));
+      return new Promise(r => setTimeout(() => { inFlight--; const rows = []; for (let i = lo + a; i <= Math.min(lo + b, hi - 1); i++) rows.push({ id: i, date: '2026-01-01' }); r({ data: rows }); }, 5));
     } };
     return q;
   } };
   const AsyncFunction = (async () => {}).constructor;
-  const fn = new AsyncFunction('sb', 'bid', 'var _hydrating;' + body + ' return allRows;');
+  const pre = 'var _hydrating, _cacheReady = false, _early = null, SL01_BACK = 45, SL01_AHEAD = 90;' +
+    'function _sl01Key(){ return "2026-01-01"; } function _transformRow(r){ return r; } function _notify(){}';
+  const fn = new AsyncFunction('sb', 'bid', pre + body + ' allRows.sort((x, y) => x.id - y.id); return allRows;');
   const rows = await fn(sb, 'b');
   ok('loader gets all 20,875 jobs', rows.length === TOTAL && rows[TOTAL - 1].id === TOTAL - 1);
   ok('loader fetches pages several at a time', maxInFlight === 6);
-  ok('loader stops after the last short page', calls <= 24);
+  ok('loader stops after the last short page', calls <= 26);
   const loading = ctx._yearRevenueLoadingHtml(2026);
   ok('card says Loading until every job is in', loading.includes('Loading all cleans') && !loading.includes('$'));
   ok('board picks the loading card while jobs are still coming in', html.includes('_yrAllIn ? _yearRevenueHtml(') );
