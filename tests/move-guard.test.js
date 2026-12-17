@@ -17,7 +17,7 @@ check('module present', s > -1 && e > s, true);
 const mod = src.slice(s, e);
 
 // Structural guarantees.
-check('drag hook runs before saving', /Move safeguard: check the client's preferences[\s\S]{0,1600}var _movedTeam = _dragJob\.team;[\s\S]{0,200}saveJobs\(\);/.test(src), true);
+check('drag hook runs before saving', /Move safeguard: check the client's preferences[\s\S]{0,1600}var _movedTeam = _thisJob\.team;[\s\S]{0,200}saveJobs\(\);/.test(src), true);
 check('drag cancel restores the original slot', /_gDecision\.action === 'cancel'\) \{\n\s*_gJob\.team = _dragOrigTeam; _gJob\.time = _dragOrigTime;/.test(src), true);
 check('edit form hook returns without saving on cancel', /if \(_gRes\.action === 'cancel'\) return; \/\/ keep the form open/.test(src), true);
 check('texting goes through _sendSMS (STOP list) only after Send', /data-send[\s\S]*await _sendSMS\(client\.ph, txt/.test(mod) && !/_sendSMS\(/.test(mod.split('function openText')[0]), true);
