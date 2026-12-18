@@ -79,5 +79,8 @@ check('schedule card is one line with Day recap + Trend', html.includes('📊 Da
 const mig = fs.readFileSync(path.join(__dirname, '..', 'migrations', '146_day_plan_snapshots.sql'), 'utf8');
 check('migration: table, office-only read, 6:30 copy, cron', /CREATE TABLE IF NOT EXISTS public\.day_plan_snapshots/.test(mig) && /'owner','admin','manager','dispatcher'/.test(mig) && /time '06:30'/.test(mig) && /cron\.schedule\('snapshot-day-plans'/.test(mig) && /ON CONFLICT \(business_id, plan_date\) DO NOTHING/.test(mig));
 
+const m148 = fs.readFileSync(path.join(__dirname, '..', 'migrations', '148_day_plan_morning_window.sql'), 'utf8');
+check('copy only taken 6:30-10:00 AM; late copies dropped', /time '06:30' OR local_now::time >= time '10:00'/.test(m148) && /DELETE FROM public\.day_plan_snapshots/.test(m148));
+
 console.log(pass + ' passed' + (fail ? ', ' + fail + ' FAILED' : ''));
 process.exit(fail ? 1 : 0);
