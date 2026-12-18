@@ -10080,12 +10080,14 @@ window.PentaAssignments = (function() {
       return existing;  // no-op
     }
 
-    // Soft-delete any existing active row for this (date, employee) pair.
-    if (existing) {
-      var del = await sb.from('daily_assignments').update({ deleted_at: new Date().toISOString(), deleted_by: actorId }).eq('id', existing.id);
-      if (del.error) throw del.error;
-      _cache = _cache.filter(function(r){ return r.id !== existing.id; });
-    }
+    // Soft-delete whatever row is ACTIVE ON THE SERVER for this (date,
+    // employee) -- not just the id this device cached. as01: a stale
+    // cache (another device already replaced the row) made the insert
+    // below collide with the real active row and the move roll back.
+    var del = await sb.from('daily_assignments').update({ deleted_at: new Date().toISOString(), deleted_by: actorId })
+      .eq('business_id', bid).eq('date', dateStr).eq('employee_id', dbEmpId).is('deleted_at', null);
+    if (del.error) throw del.error;
+    _cache = _cache.filter(function(r){ return !(r.date === dateStr && r.employee_id === dbEmpId); });
 
     var ins = await sb.from('daily_assignments').insert({
       business_id: bid, date: dateStr, team: team, employee_id: dbEmpId,
@@ -10110,9 +10112,12 @@ window.PentaAssignments = (function() {
     if (!existing) return false;
     if (team && existing.team !== team) return false;  // not the assignment they meant
     var actorId = await _currentUserId(); // PR #136
-    var res = await sb.from('daily_assignments').update({ deleted_at: new Date().toISOString(), deleted_by: actorId }).eq('id', existing.id);
+    var ubid = await _businessId();
+    // as01: by (date, employee) on the server, same as assign().
+    var res = await sb.from('daily_assignments').update({ deleted_at: new Date().toISOString(), deleted_by: actorId })
+      .eq('business_id', ubid).eq('date', dateStr).eq('employee_id', dbEmpId).is('deleted_at', null);
     if (res.error) throw res.error;
-    _cache = _cache.filter(function(r){ return r.id !== existing.id; });
+    _cache = _cache.filter(function(r){ return !(r.date === dateStr && r.employee_id === dbEmpId); });
     _rebuildIndex();
     _notify();
     return true;
