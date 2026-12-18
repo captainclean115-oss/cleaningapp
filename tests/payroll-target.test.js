@@ -56,7 +56,7 @@ check('admin: fill-in tax list with add/remove', /id="pt-tax-rows"/.test(html) &
 check('admin: shows the math per tax line', /% on the first ' \+ m\(l\.wage_base\) \+ ' of ' \+ m\(tx\.yearly\)/.test(html));
 check('admin: no average-wage input any more', !/id="pt-wage"/.test(html) && !/id="pt-burden"/.test(html));
 check('saved to business_settings.payroll_target', /settings\.payroll_target = norm\(next\)/.test(html));
-check('never writes jobs', !/from\('jobs'\)/.test(html.slice(s, e)));
+check('never writes jobs', !/from\('jobs'\)/.test(html.slice(s, html.indexOf('// ═══ Day Recap', s))));
 
 console.log(`\n${pass} passed, ${fail} failed`);
 process.exit(fail ? 1 : 0);
