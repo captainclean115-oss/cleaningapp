@@ -128,7 +128,7 @@ async function main() {
         }
         if (table === 'daily_assignments') {
           return {
-            select: () => ({ eq: () => ({ is: () => ({ order: () => ({ range: () => Promise.resolve({ data: [ASSIGNMENT_ROW], error: null }) }) }) }) }),
+            select: () => ({ eq: () => ({ is: () => ({ order: () => ({ order: () => ({ range: () => Promise.resolve({ data: [ASSIGNMENT_ROW], error: null }) }) }) }) }) }),
           };
         }
         throw new Error('unexpected table ' + table);
