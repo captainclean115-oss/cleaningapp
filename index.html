@@ -58169,8 +58169,7 @@ function renderSchedule() {
                by _empPaintJobIssues(jobId) after render. Hidden until
                populated. -->
           <div class="emp-job-issues" id="ejob-issues-${j.id}" style="display:none;margin-top:6px"></div>
-          ${perCleanNote ? `<div style="margin-top:5px;font-size:12px;color:#fbbf24;font-weight:600;line-height:1.4;white-space:pre-wrap;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.2);border-radius:6px;padding:5px 8px">⚠ <span id="pcn-top-${j.id}">${perCleanNote}</span></div>` : ''}
-          ${permanentNotes ? `<div style="margin-top:4px;font-size:12px;color:var(--muted);line-height:1.4;white-space:pre-wrap" id="pn-top-${j.id}">${permanentNotes}</div>` : ''}
+          ${perCleanNote ? `<div style="margin-top:8px;font-size:14px;color:#78350F;font-weight:600;line-height:1.45;white-space:pre-wrap;background:#FEF3C7;border:1px solid #FCD34D;border-radius:10px;padding:8px 10px"><div style="font-size:11px;font-weight:800;letter-spacing:.05em;text-transform:uppercase;margin-bottom:3px">⚠ ${t('cleanNotes')}</div><span id="pcn-top-${j.id}">${escapeHtml(perCleanNote)}</span></div>` : ''}
         </div>
         <div style="display:flex;flex-direction:column;align-items:flex-end;gap:4px;flex-shrink:0;margin-top:4px">
           ${freqLabel ? `<span style="background:${freqBg};color:${freqColor};font-size:11px;font-weight:700;padding:3px 9px;border-radius:6px;letter-spacing:.04em;font-family:'DM Mono',monospace;border:1px solid ${freqColor}33">${freqLabel}</span>` : ''}
@@ -58196,16 +58195,12 @@ function renderSchedule() {
       <div id="job-detail-${j.id}" style="display:none;margin-top:10px;padding:12px;background:rgba(255,255,255,0.04);border-radius:10px;border:1px solid var(--border)">
         <div style="font-size:11px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em;margin-bottom:10px">${t('clientDetails')}</div>
 
-        ${perCleanNote ? `
-        <div style="margin-bottom:8px;padding:10px;background:rgba(251,191,36,0.08);border:1px solid rgba(251,191,36,0.2);border-radius:8px">
-          <div style="font-size:11px;color:rgba(251,191,36,0.9);font-weight:600;margin-bottom:4px">⚠ ${t('cleanNotes')}</div>
-          <div style="font-size:13px;color:var(--text);line-height:1.6;white-space:pre-wrap" id="pcn-detail-${j.id}">${perCleanNote}</div>
-        </div>` : ''}
-        ${permanentNotes ? `
         <div style="margin-bottom:12px;padding:10px;background:var(--surface2);border-radius:8px">
-          <div style="font-size:11px;color:var(--muted);font-weight:600;margin-bottom:4px">${t('regularNotes')}</div>
-          <div style="font-size:13px;color:var(--text);line-height:1.6;white-space:pre-wrap" id="pn-detail-${j.id}">${permanentNotes}</div>
-        </div>` : ''}
+          <div style="font-size:11px;color:var(--muted);font-weight:700;margin-bottom:4px;text-transform:uppercase;letter-spacing:.05em">📝 ${t('regularNotes')}</div>
+          ${permanentNotes
+            ? `<div style="font-size:14px;color:var(--text);line-height:1.6;white-space:pre-wrap" id="pn-detail-${j.id}">${escapeHtml(permanentNotes)}</div>`
+            : `<div style="font-size:13px;color:var(--muted)">${t('noNotes')}</div>`}
+        </div>
 
         <div style="display:grid;grid-template-columns:1fr 1fr;gap:8px;margin-bottom:12px">
           ${clientObj && clientObj.last ? `<div style="background:var(--surface2);border-radius:8px;padding:8px 10px"><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px">${t('lastClean')}</div><div style="font-size:13px;font-weight:600">${clientObj.last}</div></div>` : ''}
@@ -58218,19 +58213,7 @@ function renderSchedule() {
           ${(ex.garageCode || j.garageCode) ? `<div style="background:rgba(251,191,36,0.1);border:1px solid rgba(251,191,36,0.25);border-radius:8px;padding:8px 10px;grid-column:span 2"><div style="font-size:10px;color:rgba(251,191,36,0.9);text-transform:uppercase;letter-spacing:.05em;margin-bottom:2px">🚗 Garage Code</div><div style="font-size:15px;font-weight:700;letter-spacing:.05em">${ex.garageCode || j.garageCode}</div></div>` : ''}
         </div>
 
-        ${(()=>{
-          if (!clientObj) return '';
-          const sched = (typeof buildSchedule === 'function') ? buildSchedule(clientObj) : [];
-          if (!sched.length) return '';
-          return '<div><div style="font-size:10px;color:var(--muted);text-transform:uppercase;letter-spacing:.05em;margin-bottom:6px">' + t('upcomingCleans') + '</div><div style="display:flex;flex-direction:column;gap:4px">' +
-            sched.slice(0,4).map((s,si) =>
-              '<div style="display:flex;align-items:center;justify-content:space-between;padding:7px 10px;background:' + (si===0?'rgba(79,142,247,0.1)':'var(--surface2)') + ';border-radius:7px;border:' + (si===0?'1px solid rgba(79,142,247,0.25)':'none') + '">' +
-                '<span style="font-size:13px;font-weight:' + (si===0?'700':'500') + ';color:' + (si===0?'var(--accent)':'var(--text)') + '">' + s.label + '</span>' +
-                '<span style="font-size:11px;color:var(--muted)">' + s.rel + '</span>' +
-              '</div>'
-            ).join('') +
-          '</div></div>';
-        })()}
+        <!-- cn01: "Upcoming cleans" list removed (Tom: notes matter more). -->
       </div>
 
       <button onclick="toggleJobDetail('${j.id}',this)" style="width:100%;background:none;border:1px solid var(--border);border-radius:8px;padding:7px;font-size:12px;font-weight:600;color:var(--muted);font-family:'DM Sans',sans-serif;cursor:pointer;margin-top:8px;margin-bottom:6px" id="job-detail-btn-${j.id}">
@@ -58305,10 +58288,8 @@ function renderSchedule() {
         const jobKey = j.id.replace(/[^a-z0-9]/gi,'_');
         if (perClean) {
           translateAndUpdateNote(perClean, _renderLang, 'pcn-top-' + j.id, 'pcn_' + jobKey);
-          translateAndUpdateNote(perClean, _renderLang, 'pcn-detail-' + j.id, 'pcn_' + jobKey);
         }
         if (permanent) {
-          translateAndUpdateNote(permanent, _renderLang, 'pn-top-' + j.id, 'pn_' + j.clientId);
           translateAndUpdateNote(permanent, _renderLang, 'pn-detail-' + j.id, 'pn_' + j.clientId);
         }
       });
