@@ -77,7 +77,8 @@ function buildFakeSupabase(state) {
   return {
     auth: {
       getSession: function () { return Promise.resolve({ data: { session: { user: { id: 'manager-fake-1' } } } }); },
-      getUser: function () { return Promise.resolve({ data: { user: { id: 'manager-fake-1' } } }); }
+      getUser: function () { return Promise.resolve({ data: { user: { id: 'manager-fake-1' } } }); },
+      getSession: function () { return Promise.resolve({ data: { session: { user: { id: 'manager-fake-1' } } } }); }
     },
     from: function (table) {
       if (table === 'job_applications') {
@@ -148,6 +149,7 @@ function buildFakeSupabase(state) {
 function buildSandbox(state) {
   const sandbox = {
     console,
+    setTimeout: function (f, ms) { const h = setTimeout(f, ms); if (h.unref) h.unref(); return h; },
     window: {},
     document: { getElementById: function () { return null; } },
     confirm: function () { return true; },

@@ -114,7 +114,8 @@ async function main() {
       },
     },
     supabaseClient: {
-      auth: { getUser: () => Promise.resolve({ data: { user: { id: 'melissa-auth-uid' } } }) },
+      auth: { getUser: () => Promise.resolve({ data: { user: { id: 'melissa-auth-uid' } } }),
+              getSession: () => Promise.resolve({ data: { session: { user: { id: 'melissa-auth-uid' } } } }) },
       from: function (table) {
         if (table === 'users') {
           return {
