@@ -43,7 +43,7 @@ const JOBS = [
     window.getEmployeeTeam = function () { return 'B1'; };
     var real = PentaClients.getClient;
     PentaClients.getClient = function (id) {
-      if (id === 'c1') return { id: 'c1', notes: 'Rooms: all bedrooms\n• Do NOT move the vases', last: 'Dec 4', next: 'Dec 18', fc: 'RMS - EOW' };
+      if (id === 'c1') return { id: 'c1', notes: 'Leave the porch light on\n\nFrom client file (Dec 10, 2026):\nRooms: Plan room list: 3 bedrooms, 2 baths, living, kitchen, dining. Skip the office\n• Do NOT move the vases; wipe the mirrors <i>well</i>\n• WASH ALL THE FLOORS\n• Not home likely\n• pet', last: 'Dec 4', next: 'Dec 18', fc: 'RMS - EOW' };
       if (id === 'c2') return { id: 'c2', notes: '', last: 'Dec 4', next: 'Dec 18', fc: 'RMS - EOW' };
       return real ? real(id) : null;
     };
@@ -67,7 +67,11 @@ const JOBS = [
       todayNoteBelowAddr: !!(top1 && addr && top1.getBoundingClientRect().top > addr.getBoundingClientRect().top),
       todayNoteOutsideDropdown: !!(top1 && !det1.contains(top1)),
       todayNoteYellow: top1 && getComputedStyle(top1.parentElement).backgroundColor,
-      dropdownHasRegular: det1.innerText.includes('Do NOT move the vases') && det1.innerText.includes('Rooms: all bedrooms'),
+      dropdownHasRegular: det1.innerText.includes('Do NOT move the vases') && det1.innerText.includes('Leave the porch light on'),
+      rooms: [...det1.querySelectorAll('.cn-room')].map(x => x.textContent),
+      bullets: [...det1.querySelectorAll('.cn-list li')].map(x => (x.classList.contains('cn-imp') ? 'RED ' : '') + x.textContent),
+      redColor: (function () { var li = det1.querySelector('.cn-list li.cn-imp'); return li && getComputedStyle(li).color; })(),
+      roomBox: (function () { var b = det1.querySelector('.cn-room'); return b && getComputedStyle(b).borderTopStyle; })(),
       dropdownRepeatsToday: det1.innerText.includes('Use the side door'),
       dropdownUpcoming: /Upcoming|in 2 weeks|Fri, Jan 1/.test(det1.innerText + det2.innerText),
       noNotes: det2.innerText.includes('No special notes'),
@@ -80,10 +84,23 @@ const JOBS = [
   ok('note for this clean is NOT inside the drop-down', r.todayNoteOutsideDropdown && !r.dropdownRepeatsToday);
   ok('note for this clean is in a yellow box', r.todayNoteYellow === 'rgb(254, 243, 199)', r.todayNoteYellow);
   ok('drop-down shows the client\'s regular notes', r.dropdownHasRegular);
+  ok('rooms each get their own box', JSON.stringify(r.rooms) === '["3 Bedrooms","2 Bathrooms","Living room","Kitchen","Dining room"]' && r.roomBox === 'solid', JSON.stringify(r.rooms));
+  ok('notes are bullet points, one instruction each', JSON.stringify(r.bullets) === JSON.stringify(['Leave the porch light on', 'RED Skip the office', 'RED Do NOT move the vases', 'Wipe the mirrors <i>well</i>', 'RED Wash all the floors']), JSON.stringify(r.bullets));
+  ok('important notes are red', r.redColor === 'rgb(220, 38, 38)', r.redColor);
+  ok('"Not home likely" and "pet" clutter is hidden', !r.bullets.some(b => /Not home likely|^pet$/i.test(b)));
   ok('client with no notes says "No special notes"', r.noNotes);
   ok('"Upcoming cleans" list is gone', !r.dropdownUpcoming);
   ok('regular notes are not repeated under the address', !r.grayTopCopy);
   ok('note text is shown as text (no HTML from notes)', r.htmlEscaped);
+  // Spanish: same layout, translated words, room boxes in Spanish.
+  const es = await page.evaluate(() => {
+    var en = 'From client file (Dec 10, 2026):\nRooms: Plan room list: 3 bedrooms, kitchen, living. Skip the office\n• Do NOT move the vases; wipe the mirrors\n• Not home likely';
+    var tr = 'Del archivo del cliente (10 dic 2026):\nHabitaciones: Lista: 3 recámaras, cocina, sala. Saltar la oficina\n• NO mover los jarrones; limpiar los espejos\n• Probablemente no está en casa';
+    var d = document.createElement('div'); d.innerHTML = _fmtClientNotesHtml(en, tr, 'es');
+    return { rooms: [...d.querySelectorAll('.cn-room')].map(x => x.textContent), bullets: [...d.querySelectorAll('li')].map(x => (x.className ? 'RED ' : '') + x.textContent), h: d.innerText };
+  });
+  ok('Spanish: room boxes in Spanish', JSON.stringify(es.rooms) === '["3 Recámaras","Sala","Cocina"]', JSON.stringify(es.rooms));
+  ok('Spanish: translated bullets, red kept, clutter hidden', JSON.stringify(es.bullets) === JSON.stringify(['RED Saltar la oficina', 'RED NO mover los jarrones', 'Limpiar los espejos']) && /Habitaciones/.test(es.h), JSON.stringify(es.bullets));
   ok('no page errors', errors.length === 0, errors.join(' | '));
 
   await browser.close();
