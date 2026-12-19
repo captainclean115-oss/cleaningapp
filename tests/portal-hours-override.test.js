@@ -21,6 +21,9 @@ const path = require('path');
 
 const INDEX_HTML = path.join(__dirname, '..', 'index.html');
 const src = fs.readFileSync(INDEX_HTML, 'utf8');
+// ep01: the portal's date helpers (_epDate etc.) live outside the extracted function.
+const EP_HELPERS = src.slice(src.indexOf('function _epLocale()'), src.indexOf('// ep01: employees see one WORKDAY'));
+
 
 function extract(startMarker, endMarker, label) {
   const startIdx = src.indexOf(startMarker);
@@ -134,6 +137,8 @@ async function runRenderHours(opts) {
   sandbox._mirrorPentaAssignmentsToInMemory = function () {};
 
   vm.createContext(sandbox);
+  vm.runInContext(EP_HELPERS, sandbox);
+  sandbox.escapeHtml = function (x) { return String(x); };
   vm.runInContext(renderHoursSrc, sandbox);
   await vm.runInContext('_renderHoursInnerImpl()', sandbox);
   return { composite: capturedComposite, queryCalls: sbStub.calls };
