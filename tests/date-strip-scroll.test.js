@@ -37,6 +37,6 @@ ok('a real swipe on the board still goes to the next day', moves.length === 1 &&
 moves = []; drag(boardCard, 150);
 ok('and the previous day the other way', moves.length === 1 && moves[0] === -1);
 
-ok('same-day redraw keeps the strip even without the timeline', html.includes("var _keepStripScroll = (window._calLastRenderedDay === dateKey(calDate) && _prevStripEl && _prevStripEl.offsetParent !== null)"));
+ok('same-day redraw keeps the strip even without the timeline', html.includes("var _keepStripScroll = (window._calLastRenderedDay === dateKey(calDate) && _prevStripEl && _prevStripEl.offsetParent !== null && _prevStripEl.scrollLeft > 0)"));
 ok('strip only re-centres on a new day', html.includes("var strip = _keepStripScroll === null ? document.getElementById('cal-week-strip') : null;"));
 console.log(n + ' passed');
