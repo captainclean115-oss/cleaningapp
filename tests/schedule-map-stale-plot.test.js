@@ -15,7 +15,7 @@ const ctx={console,setTimeout,
  pending:[], getClientAddrForJob:j=>j.addr,
 };
 ctx.geocodeAddress=(a,cb)=>ctx.pending.push(()=>cb({lat:3,lng:3}));
-const saved=[];ctx.saved=saved;ctx._osrmCacheGet=()=>null; ctx._osrmCacheSet=()=>{};
+const saved=[];ctx.saved=saved;ctx._osrmCacheGet=()=>null; ctx._osrmCacheSet=()=>{}; ctx._osrmFetch=()=>Promise.reject(new Error('offline'));
 vm.createContext(ctx);
 ctx.isManagerRole=()=>true;ctx.window.PentaClients={getClient:id=>({id:'c-'+id}),updateClient:(id,p)=>saved.push([id,p])};
 vm.runInContext('var _inlineDataLayers=[];var _inlinePlotGen=0;var _mapCoordsSaved={};'+grab('_saveMapFoundCoords')+grab('_plotInlineMapData'),ctx);
