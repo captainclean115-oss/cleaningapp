@@ -53,7 +53,7 @@ logicSrc = stripSignature(
 );
 logicSrc = stripSignature(
   logicSrc,
-  'function findPhoneCollision(\n  targetEmployeeId: string,\n  normalizedPhone: string,\n  allEmployees: Array<{ id: string; first_name?: string | null; last_name?: string | null; phone?: string | null; email?: string | null; auth_user_id?: string | null }>\n): { id: string; first_name: string | null; last_name: string | null } | null {',
+  'function findPhoneCollision(\n  targetEmployeeId: string,\n  normalizedPhone: string,\n  allEmployees: Array<{ id: string; first_name?: string | null; last_name?: string | null; phone?: string | null; email?: string | null; auth_user_id?: string | null; deleted_at?: string | null }>\n): { id: string; first_name: string | null; last_name: string | null } | null {',
   'function findPhoneCollision(targetEmployeeId, normalizedPhone, allEmployees) {',
   'findPhoneCollision signature'
 );
@@ -101,6 +101,14 @@ console.log('\n--- findPhoneCollision ---\n');
     { id: 'other-3', first_name: 'Cara', last_name: 'C', status: 'terminated', phone: '5551234567', email: 'stale@phone.penta.internal', auth_user_id: 'auth-3' },
   ]), { id: 'other-3', first_name: 'Cara', last_name: 'C' });
 
+  check('deleted record with a login that only shares the phone is not a collision (ie01)', findPhoneCollision(TARGET_ID, '5551234567', [
+    { id: 'old-test', first_name: 'Eunice', last_name: '-', status: 'terminated', deleted_at: '2026-04-30T17:09:55Z', phone: '5551234567', email: 'eunice.x@employees.penta.internal', auth_user_id: 'auth-old' },
+  ]), null);
+
+  check('deleted record whose login uses this phone\'s email still blocks (ie01)', findPhoneCollision(TARGET_ID, '5551234567', [
+    { id: 'old-real', first_name: 'Ivy', last_name: 'I', deleted_at: '2026-04-30T17:09:55Z', phone: '9998887777', email: '5551234567@phone.penta.internal', auth_user_id: 'auth-ivy' },
+  ]), { id: 'old-real', first_name: 'Ivy', last_name: 'I' });
+
   check('no false match when the other row has no login at all (auth_user_id null)', findPhoneCollision(TARGET_ID, '5551234567', [
     { id: 'other-4', first_name: 'Dee', last_name: 'D', phone: '5551234567', email: 'dee.d@employees.penta.internal', auth_user_id: null },
   ]), null);
@@ -122,6 +130,13 @@ console.log('\n--- findPhoneCollision ---\n');
     { id: 'other-8', first_name: 'Hal', last_name: 'H', phone: '5551234567', email: 'hal.h@employees.penta.internal', auth_user_id: 'auth-8' },
   ]), { id: 'other-8', first_name: 'Hal', last_name: 'H' });
 }
+
+// ie01: an invite for an owner/admin login is refused up front (accept-invite
+// would refuse the password anyway, so the text could never work).
+check('owner/admin login gets a clear refusal before any text is sent',
+  tsSrc.indexOf('error_code: "protected_login"') > 0 &&
+  tsSrc.indexOf('error_code: "protected_login"') < tsSrc.indexOf('await sendInviteText('), true);
+check('collision query reads deleted_at', tsSrc.includes('.select("id, first_name, last_name, phone, email, auth_user_id, deleted_at")'), true);
 
 console.log('\n' + pass + ' passed, ' + fail + ' failed');
 process.exit(fail > 0 ? 1 : 0);
