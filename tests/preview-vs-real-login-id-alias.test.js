@@ -18,6 +18,9 @@ const path = require('path');
 
 const INDEX_HTML = path.join(__dirname, '..', 'index.html');
 const src = fs.readFileSync(INDEX_HTML, 'utf8');
+// ep01: the portal's date helpers (_epDate etc.) live outside the extracted function.
+const EP_HELPERS = src.slice(src.indexOf('function _epLocale()'), src.indexOf('// ep01: employees see one WORKDAY'));
+
 
 function extract(startMarker, endMarker, label) {
   const s = src.indexOf(startMarker);
@@ -72,6 +75,7 @@ function buildSandbox() {
     showPortalTab: () => {},
   };
   vm.createContext(sandbox);
+  vm.runInContext(EP_HELPERS, sandbox);
   vm.runInContext(fnSrc, sandbox);
   return sandbox;
 }

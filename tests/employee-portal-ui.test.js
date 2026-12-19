@@ -139,15 +139,13 @@ console.log('\n--- renderEmployeeHome: badges hidden for gated tabs, never fetch
   check('chat badge is UNAFFECTED (chat is never gated) and still shows its real count', sandbox.document.getElementById('emp-badge-chat').textContent, '1');
 }
 
-console.log('\n--- Home date: display-only, no onclick, no chevron ---\n');
+console.log('\n--- Home date: ep01 -- tap it to pick a day (Tom asked for this) ---\n');
 {
   const dateTagMatch = src.match(/<span id="portal-date"[^>]*>/);
   check('a #portal-date tag was found to check', !!dateTagMatch, true);
-  check('#portal-date is a <span>, not a <button> (not a native tappable control)', /<span id="portal-date"/.test(src), true);
-  check('#portal-date has no onclick attribute anywhere in its own tag', dateTagMatch[0].indexOf('onclick=') === -1, true);
-  // Every place that SETS its text no longer appends the chevron.
-  const chevronSets = (src.match(/portal-date[^;]*textContent\s*=\s*[^;]*▾/g) || []);
-  check('no code path appends the "▾" chevron to #portal-date\'s text anymore', chevronSets.length, 0);
+  check('#portal-date is still a <span> pill', /<span id="portal-date"/.test(src), true);
+  check('#portal-date opens the schedule day picker', dateTagMatch[0].indexOf('onclick="empSchedOpenPicker()"') !== -1, true);
+  check('#portal-date is marked as a button for screen readers', dateTagMatch[0].indexOf('role="button"') !== -1, true);
 }
 
 console.log('\n--- Hours tab: week nav arrows unchanged, no tap-to-change-date control added ---\n');
