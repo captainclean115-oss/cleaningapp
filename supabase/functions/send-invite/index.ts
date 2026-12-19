@@ -79,7 +79,7 @@ function derivePhoneEmail(normalizedPhone: string): string {
 function findPhoneCollision(
   targetEmployeeId: string,
   normalizedPhone: string,
-  allEmployees: Array<{ id: string; first_name?: string | null; last_name?: string | null; phone?: string | null; email?: string | null; auth_user_id?: string | null }>
+  allEmployees: Array<{ id: string; first_name?: string | null; last_name?: string | null; phone?: string | null; email?: string | null; auth_user_id?: string | null; deleted_at?: string | null }>
 ): { id: string; first_name: string | null; last_name: string | null } | null {
   const derivedEmail = derivePhoneEmail(normalizedPhone);
   for (const row of allEmployees) {
@@ -87,6 +87,14 @@ function findPhoneCollision(
     if (!row.auth_user_id) continue; // no login yet -- not a collision risk
     const rowEmail = (row.email || "").toLowerCase();
     const rowNormalizedPhone = normalizePhone(row.phone || "");
+    // ie01: a DELETED record only blocks when its login really uses this
+    // phone's email (that would clash when the account is created). Just
+    // having the same phone on an old deleted record is not a conflict --
+    // it blocked Tom's own invite over a deleted April test record.
+    if (row.deleted_at) {
+      if (rowEmail === derivedEmail) return { id: row.id, first_name: row.first_name ?? null, last_name: row.last_name ?? null };
+      continue;
+    }
     if (rowEmail === derivedEmail || rowNormalizedPhone === normalizedPhone) {
       return { id: row.id, first_name: row.first_name ?? null, last_name: row.last_name ?? null };
     }
@@ -236,12 +244,28 @@ serve(async (req) => {
 
   const { data: employee, error: empErr } = await admin
     .from("employees")
-    .select("id, business_id, first_name, phone")
+    .select("id, business_id, first_name, phone, auth_user_id")
     .eq("id", employeeId)
     .maybeSingle();
   if (empErr || !employee) return json(404, { error: "Employee not found." });
   if (employee.business_id !== callerBusinessId) {
     return json(403, { error: "Not authorized for this employee." });
+  }
+
+  // ie01: accept-invite refuses to set a password on an owner/admin
+  // login, so an invite here would only text a link that can't work.
+  // Say so now instead.
+  if (employee.auth_user_id) {
+    const { data: loginRows } = await admin
+      .from("users")
+      .select("role")
+      .or(`id.eq.${employee.auth_user_id},auth_user_id.eq.${employee.auth_user_id}`);
+    if ((loginRows || []).some((r: { role?: string }) => ["owner", "admin", "franchisor_admin"].includes(String(r.role)))) {
+      return json(400, {
+        error: "This is an owner/admin login -- an invite can't change it. Use \"Forgot password\" on the sign-in screen instead.",
+        error_code: "protected_login",
+      });
+    }
   }
 
   const normalized = normalizePhone((employee.phone as unknown as string) || "");
@@ -256,7 +280,7 @@ serve(async (req) => {
   {
     const { data: allEmployees, error: collisionQueryErr } = await admin
       .from("employees")
-      .select("id, first_name, last_name, phone, email, auth_user_id")
+      .select("id, first_name, last_name, phone, email, auth_user_id, deleted_at")
       .eq("business_id", callerBusinessId);
     if (collisionQueryErr) {
       console.error("[send-invite] collision check query failed for employee", employeeId, ":", collisionQueryErr.message);
