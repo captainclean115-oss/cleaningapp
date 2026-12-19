@@ -57795,6 +57795,11 @@ function empSchedNext() {
   _empSchedDate = n; renderSchedule();
 }
 
+// ck01: Tom isn't using phone clock-in (hours come from the car GPS), so the
+// Clock In / Clock Out / Lunch buttons are hidden from employees. Set to
+// true to bring them back; nothing else changes.
+var EMP_CLOCK_BUTTONS_ENABLED = false;
+
 function empSchedGoNextWorkday() { _empSchedDate = _empSchedMaxDate(); renderSchedule(); }
 
 function renderSchedule() {
@@ -57919,9 +57924,13 @@ function renderSchedule() {
   // Clock button: only on today's view. Fire-and-forget the load so first
   // paint shows the cached state, then refreshes when the open-shift query
   // resolves. Hidden on past/future days (no clocking yesterday).
+  // ck01: hidden everywhere while EMP_CLOCK_BUTTONS_ENABLED is false.
   var clockHost = document.getElementById('emp-clock-btn-host');
   var lunchHost = document.getElementById('emp-lunch-btn-host');
-  if (clockHost) {
+  if (!EMP_CLOCK_BUTTONS_ENABLED) {
+    if (clockHost) { clockHost.innerHTML = ''; clockHost.style.display = 'none'; }
+    if (lunchHost) { lunchHost.innerHTML = ''; lunchHost.style.display = 'none'; }
+  } else if (clockHost) {
     if (dayOffsetMs === 0) {
       clockHost.style.display = '';
       _renderClockButton();  // paint with whatever's cached
@@ -57933,7 +57942,7 @@ function renderSchedule() {
       clockHost.style.display = 'none';
     }
   }
-  if (lunchHost) {
+  if (lunchHost && EMP_CLOCK_BUTTONS_ENABLED) {
     if (dayOffsetMs === 0) {
       _renderLunchButton();
       loadCurrentLunch().then(function(){ _renderLunchButton(); }).catch(function(){});
