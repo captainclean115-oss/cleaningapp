@@ -83,6 +83,10 @@ const S = {
 
     ok('Friday: shows today\'s job', (await S.list(page)).includes('Friday Client'));
     ok('Friday (today): team leader gets Start Job', await S.hasStart(page));
+    ok('Friday (today): no Clock In / Lunch buttons (hidden for now)', await page.evaluate(() => {
+      var c = document.getElementById('emp-clock-btn-host'), l = document.getElementById('emp-lunch-btn-host');
+      return c.style.display === 'none' && !c.innerHTML && l.style.display === 'none' && !document.getElementById('emp-clock-btn');
+    }));
     ok('Friday (today): label is TODAY\'S JOBS with no VIEW ONLY', (await S.label(page)) === "TODAY'S JOBS");
 
     await page.evaluate(() => empSchedNext());
@@ -233,7 +237,8 @@ const S = {
     ok(L.lang + ': date pill in her language', home.date.toLowerCase().includes(L.expect.date), home.date);
     await page.evaluate(() => showPortalTab('schedule'));
     const sch = await page.evaluate(() => document.getElementById('tab-schedule').innerText);
-    ok(L.lang + ': Clock In translated', sch.includes(L.expect.clock), sch.slice(0, 200));
+    // ck01: Clock In / Lunch buttons are hidden for now.
+    ok(L.lang + ': no Clock In / Lunch button (hidden for now)', !sch.includes(L.expect.clock) && !/Clock|Lunch/.test(sch), sch.slice(0, 200));
     ok(L.lang + ': no English "Today"/"Clock In"/"TODAY\'S JOBS" on the schedule', !/Today|Clock In|TODAY'S JOBS|Tomorrow/.test(sch), sch.slice(0, 300));
     await page.evaluate(() => empSchedNext());
     ok(L.lang + ': VIEW ONLY translated', (await S.label(page)).includes(L.expect.viewOnly), await S.label(page));
