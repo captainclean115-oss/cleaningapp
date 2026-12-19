@@ -55,6 +55,12 @@ function buildSandbox(opts) {
     _businessId: function () { return Promise.resolve(opts.bid !== undefined ? opts.bid : 'biz-1'); },
     _fromRow: function (row) { return row; },
     _notify: function () {},
+    // em01: _hydrate now caps each try with a timer and retries on its own.
+    setTimeout: function (f, ms) { const h = setTimeout(f, ms); if (h.unref) h.unref(); return h; },
+    HYDRATE_TIMEOUT_MS: 8000,
+    _retryCount: 0,
+    retries: 0,
+    _scheduleRetry: function () { sandbox.retries++; },
     _fakeFrom: function () {
       const chain = {
         select: function () { return chain; },

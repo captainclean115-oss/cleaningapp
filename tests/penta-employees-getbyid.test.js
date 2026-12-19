@@ -67,9 +67,12 @@ async function main() {
   ];
   const sandbox = {
     console,
+    // em01: _hydrate caps each try with a timer.
+    setTimeout: function (f, ms) { const h = setTimeout(f, ms); if (h.unref) h.unref(); return h; },
     window: {},
     supabaseClient: {
-      auth: { getUser: function() { return Promise.resolve({ data: { user: { id: 'auth-1' } } }); } },
+      auth: { getUser: function() { return Promise.resolve({ data: { user: { id: 'auth-1' } } }); },
+              getSession: function() { return Promise.resolve({ data: { session: { user: { id: 'auth-1' } } } }); } },
       from: function(table) {
         if (table === 'users') {
           return {
