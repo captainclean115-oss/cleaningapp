@@ -42,15 +42,35 @@ def bullets(t):
     return out
 
 
+# cn01b: crew-facing only -- leave out quoted client texts, money, emails,
+# and office-only bookkeeping lines.
+QUOTE = re.compile(r'^\d{4}-\d{2}-\d{2}.{0,20}[“"]')
+OFFICE = re.compile(r'\$\s?\d|@|\binvoice|\bvenmo\b|\bbalance\b|\bdiscount\b|\bbudget\b|\bblast\b|'
+                    r'\btom/scheduling|\boffice line\b|\btexted the office\b|\bpriority list\b|\btexts go to\b|\bnote by\b|\bcash\b|\bfor office only\b|'
+                    r'\bpays?\b|\bpaid\b|\bpricing\b|\bbest price\b|\bbilled\b|\bflat rate\b|\bcc (on file|under)\b|'
+                    r'\breminders?\b|\bstop list\b|\breplied stop\b|\bmarketing text\b|\bmismatch\b|\bgoing forward\b|'
+                    r'\barrival window\b|\bcall the office a day before\b|\bnotification\b|_{5,}', re.I)
+
+
+def clean(b):
+    """Drop office-only clauses inside a bullet; '' if nothing is left."""
+    if QUOTE.search(b) or '“' in b or re.search(r'\binbound\b', b, re.I):
+        return ''
+    keep = [cl for cl in re.split(r';\s*', b) if cl.strip() and not OFFICE.search(cl)]
+    return '; '.join(x.strip() for x in keep)
+
+
 def note_for(r):
     parts = []
-    rooms = ' '.join(bullets(r.get('rooms')))
+    rooms = clean(' '.join(bullets(r.get('rooms'))))
     if rooms:
         parts.append('Rooms: ' + rooms)
     for b in bullets(r.get('dos')) + bullets(r.get('access')):
         if b.lower().startswith('promise:') or re.fullmatch(r'has key/alarm note', b, re.I):
             continue
-        parts.append('• ' + b)
+        b = clean(b)
+        if b and '• ' + b not in parts:
+            parts.append('• ' + b)
     text = '\n'.join(parts)
     if CODE.search(text):
         raise SystemExit('refusing: looks like an access code for MaidsCore id %s' % r.get('id'))
