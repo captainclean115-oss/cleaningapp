@@ -142,9 +142,32 @@ const S = {
     ok('🏠 is in the header row on a sub-page', hdr.inHeader && hdr.shown !== 'none' && hdr.hTop < hdr.gBottom && hdr.hBottom > hdr.gTop, JSON.stringify(hdr));
     ok('no separate floating 🏠 row left in the portal', hdr.floating === 0);
     await page.evaluate(() => portalGoHome());
-    ok('🏠 hidden on the home screen', await page.evaluate(() => getComputedStyle(document.querySelector('#portal-screen .portal-header .portal-home-btn')).display === 'none'));
-    const grid = await page.evaluate(() => document.getElementById('employee-grid').getBoundingClientRect().top);
-    ok('home icons moved up (grid starts above 260px)', grid < 260, 'top=' + grid);
+    ok('🏠 hidden on the home screen', await page.evaluate(() => getComputedStyle(document.querySelector('#portal-screen .portal-header .portal-home-btn')).visibility === 'hidden'));
+    // ep02: less clutter -- no team badge / date row under the greeting,
+    // ☰ top-left, greeting centered, 🏠 far right and bigger.
+    const ep2 = await page.evaluate(() => {
+      var g = document.getElementById('portal-greeting'), m = document.querySelector('.ep-menu-btn'), h = document.querySelector('.portal-header .portal-home-btn');
+      var gb = g.getBoundingClientRect(), mb = m.getBoundingClientRect(), hb = h.getBoundingClientRect();
+      return { teamRowShown: getComputedStyle(document.querySelector('.portal-header .portal-team')).display !== 'none',
+               menuLeft: mb.left < gb.left, homeRight: hb.left > gb.right, homeSize: hb.width,
+               centered: Math.abs((gb.left + gb.right) / 2 - window.innerWidth / 2) < 4, align: getComputedStyle(g).textAlign };
+    });
+    ok('no team badge / date row under the greeting', !ep2.teamRowShown);
+    ok('☰ is on the left, 🏠 on the far right', ep2.menuLeft && ep2.homeRight, JSON.stringify(ep2));
+    ok('greeting is centered on the screen', ep2.centered && ep2.align === 'center', JSON.stringify(ep2));
+    ok('🏠 is bigger (at least 50px)', ep2.homeSize >= 50, String(ep2.homeSize));
+    await page.evaluate(() => { openEmployeeForms(); });
+    await page.waitForTimeout(100);
+    await page.evaluate(() => portalGoHome());
+    ok('"Forms will be available soon" does not stay on the home screen', await page.evaluate(() => {
+      var cs = document.getElementById('tab-forms-comingsoon'); return !cs || getComputedStyle(cs).display === 'none';
+    }));
+    ok('employee text is bigger (home + schedule scaled up)', await page.evaluate(() => parseFloat(getComputedStyle(document.getElementById('portal-home')).zoom) > 1));
+    // ep02 made text 12% bigger, so the grid sits a little lower than in
+    // ep01; the icons must still end well above the bottom so a banner
+    // under them is visible without scrolling.
+    const grid = await page.evaluate(() => document.getElementById('employee-grid').getBoundingClientRect().bottom);
+    ok('home icons end above 720px on an 844px phone (room for a banner below)', grid < 720, 'bottom=' + grid);
 
     // Chat: employee send goes out with auto-detect.
     const sent = await page.evaluate(async () => {
