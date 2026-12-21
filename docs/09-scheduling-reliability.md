@@ -34,3 +34,7 @@ Mac verification used local Chrome for Playwright and Puppeteer, a temporary Den
 1. Test migration 152 against a complete staging schema, with webhooks disabled. Exercise the editor, existing slot overrides and reload on a second device. Reconcile existing future jobs. Leave cron unchanged.
 2. Replay representative multi-absence mornings, including simultaneous dispatchers, partial saves, break windows, depot departures, shift end, and real route comparisons. The engine considers one form and its worst date at a time. It does not jointly optimize multiple absences.
 3. Keep dispatcher approval and the January optimizer cutoff. No automatic messages or live deployment authorized.
+
+## Follow-up on morning planning
+
+See [Morning coverage preview](10-morning-preview.md) for the separate multi-team sandbox, browser controls, test cases and operating limits. Single-form suggestions still work independently. The new preview has no execution path.
