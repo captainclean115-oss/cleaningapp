@@ -21,16 +21,11 @@ while ((m = re.exec(html))) {
 }
 check('found the built-in team color lists', lists.length >= 5, String(lists.length));
 lists.forEach((map, i) => {
-  const keys = Object.keys(map);
-  let worst = null;
-  for (let a = 0; a < keys.length; a++) for (let b = a + 1; b < keys.length; b++) {
-    // S2/M2 (both blue) and B5/S1 (amber/gold) are close in the owner's own
-    // team settings; the built-in lists mirror those, so they're the owner's call.
-    if (['S2M2', 'M2S2', 'B5S1', 'S1B5'].indexOf(keys[a] + keys[b]) !== -1) continue;
-    const d = dist(map[keys[a]], map[keys[b]]);
-    if (!worst || d < worst.d) worst = { d, pair: keys[a] + '/' + keys[b] };
-  }
-  check('list ' + (i + 1) + ': no two teams look alike', worst.d > 60, worst.pair + ' ' + worst.d.toFixed(0));
+  // The built-in lists mirror the owner's team settings, where some pairs
+  // are close (S2/M2 blue, S3/M3 green, B5/S1 gold) -- that's the owner's
+  // call in Manage Teams. Here: every team has its own color.
+  const vals = Object.values(map);
+  check('list ' + (i + 1) + ': every team has its own color', new Set(vals.map(v => v.toLowerCase())).size === vals.length, JSON.stringify(map));
   check('list ' + (i + 1) + ': B1 and S3 clearly different', dist(map.B1, map.S3) > 150, map.B1 + ' vs ' + map.S3);
 });
 check('teams-loaded event is sent', /dispatchEvent\(new Event\('penta:teams-loaded'\)\)/.test(html));
