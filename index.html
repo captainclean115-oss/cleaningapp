@@ -7138,6 +7138,7 @@ window.PentaGeocodeHistory = (function() {
       _cache = res.data || [];
       _loaded = true;
       console.log('[PentaTeams.load] OK — cached', _cache.length, 'teams');
+      try { window.dispatchEvent(new Event('penta:teams-loaded')); } catch (e) {}
       return _cache;
     } catch (e) {
       _lastError = e;
@@ -18706,8 +18707,8 @@ function _getDayRevenueDetail(dateStr) {
   return { total: total, missingJobs: missingJobs };
 }
 const team_colors_map = {
-  'B1':'#7c3aed','B3':'#db2777','B5':'#6b7280',
-  'S1':'#ca8a04','S3':'#9333ea',
+  'B1':'#A855F7','B3':'#db2777','B5':'#F59E0B',
+  'S1':'#ca8a04','S2':'#3b82f6','S3':'#10B981',
   'M1':'#dc2626','M2':'#2563eb','M3':'#16a34a'
 };
 
@@ -52145,7 +52146,7 @@ function appUnlockEmployee(emp) {
   // ('Team 1', 'Crew Alpha') don't render as 'Team Team 1'.
   // This is the PREVIEW-flow badge writer (manager → 👁️ Preview / View as team).
   // The real-employee login flow has its own copy in loginSuccess.
-  const COLORS = { B1:'#7c3aed', B3:'#db2777', B5:'#6b7280', S1:'#ca8a04', S3:'#9333ea', M1:'#dc2626', M2:'#2563eb', M3:'#16a34a' };
+  const COLORS = { B1:'#A855F7', B3:'#db2777', B5:'#F59E0B', S1:'#ca8a04', S2:'#3b82f6', S3:'#10B981', M1:'#dc2626', M2:'#2563eb', M3:'#16a34a' };
   const _ptBadgeP = (emp && emp.team_id && window.PentaTeams) ? window.PentaTeams.getById(emp.team_id) : null;
   const color = (_ptBadgeP && _ptBadgeP.color) || COLORS[emp.team] || '#6b7280';
   const badge = document.getElementById('team-badge');
@@ -56433,8 +56434,8 @@ async function deleteStaffEmployee() {
 
 // Team colors
 const TEAM_COLORS = {
-  B1:'#7c3aed', B3:'#db2777', B5:'#6b7280',
-  S1:'#ca8a04', S3:'#9333ea', M1:'#dc2626', M2:'#2563eb', M3:'#16a34a'
+  B1:'#A855F7', B3:'#db2777', B5:'#F59E0B',
+  S1:'#ca8a04', S2:'#3b82f6', S3:'#10B981', M1:'#dc2626', M2:'#2563eb', M3:'#16a34a'
 };
 
 // ─────────────────────────────────────────
@@ -63688,8 +63689,8 @@ function _renderScheduleMapCore(containerId, opts) {
   // Legacy fallback colors for jobs whose team string isn't in PentaTeams cache.
   // Once Sprint 7 migrates job.team to team_id FK, this map can be deleted.
   var teamColors = {
-    'B1':'#7c3aed','B3':'#db2777','B5':'#6b7280',
-    'S1':'#ca8a04','S3':'#9333ea',
+    'B1':'#A855F7','B3':'#db2777','B5':'#F59E0B',
+    'S1':'#ca8a04','S2':'#3b82f6','S3':'#10B981',
     'M1':'#dc2626','M2':'#2563eb','M3':'#16a34a'
   };
   function _teamColor(team) {
@@ -63956,6 +63957,10 @@ function _renderMissingPinsNotice(dayJobs) {
   el.style.display = 'block';
 }
 
+// tm01: the map may have been drawn before team colors loaded.
+window.addEventListener('penta:teams-loaded', function () {
+  try { if (document.getElementById('schedule-inline-map')) renderInlineScheduleMap(); } catch (e) {}
+});
 function renderInlineScheduleMap() {
   var container = document.getElementById('schedule-inline-map');
   if (!container) return;
@@ -64039,8 +64044,8 @@ function _plotInlineMapData(map, dayJobs, dateStr, activeFilter, doFitBounds) {
     return o;
   })();
   var teamColors = {
-    'B1':'#7c3aed','B3':'#db2777','B5':'#6b7280',
-    'S1':'#ca8a04','S3':'#9333ea',
+    'B1':'#A855F7','B3':'#db2777','B5':'#F59E0B',
+    'S1':'#ca8a04','S2':'#3b82f6','S3':'#10B981',
     'M1':'#dc2626','M2':'#2563eb','M3':'#16a34a'
   };
   function _teamColor(team) {
