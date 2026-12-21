@@ -1,27 +1,36 @@
 # Claude Code handoff — scheduling reliability
 
-Branch `codex/scheduling-reliability` from `1271a6d` on 2026-12-21. Review only. No deployment, schema changes, messages or production writes. On another checkout, fetch the branch and inspect it with `git diff 1271a6d...origin/codex/scheduling-reliability`. Keep unrelated work on its existing branch.
+Review branch `codex/scheduling-reliability` based on `1271a6d`. Tom wants no live changes yet. No production migration, deployment, sync or messages were run. Use `git diff 1271a6d...origin/codex/scheduling-reliability` after fetching. Migration 152 is reserved on this branch. Check its number against main before merging.
 
-## Changes in index.html
+## Morning triage
 
-- Coverage waits for assignment persistence. Denial and rejection do not mark the form executed. Moves reject stale source jobs and report incomplete batches if writes fail or queue. A batch can partially persist. Reconcile queued changes before retrying.
-- Each candidate move consumes capacity and time on the receiving team. The existing historical count remains a heuristic. Strict team IDs resolve through PentaTeams. Unresolved locks block recommendations.
-- Hard validation catches overlapping timed jobs, repeated client visits, missing strict times and unresolved required teams. Verify legitimate second visits manually. Back-to-back visits still need travel checks.
-- Cancelled dates count as accounted for. Missing visits request review. A shifted next date replaces the nearest cycle within half an interval. Midpoints remain ambiguous. The preview advances by local calendar days, seeks past old anchors and returns eight slots. Client edits also use this preview to regenerate jobs.
+- The forms engine recognizes legacy roster IDs and both role codes and flags. It excludes completed and cancelled visits from the workload needing reassignment. A transfer requires a driver and team leader on both crews, at least two people each, and a feasible donor schedule after scaling cleaning time for the smaller crew. Avoid lists are checked.
+- For moving houses the engine tries stops chronologically. It reserves each accepted stop before evaluating the next one. It ranks by added minutes for the receiving route including office travel, while preserving scheduled times, required team, time preferences marked strict and the historical house-count limit. It checks travel between visits. Review flexible stops, unmapped routes and unresolved staffing manually.
+- Travel uses PentaDriveLegs.peek. The existing cache treats reverse trips as equal and falls back to estimates. The summary labels estimated times. No real-time traffic, new requests, or fleet-wide optimality guarantee. The displayed change is for receiving routes only. Schedule Audit also flags insufficient travel gaps between timed stops with known coordinates.
+- Recompute old suggestions. The executor compares a fresh plan from local data at approval and rejects obsolete moves. It waits for assignment persistence and reports queued or failed batches as incomplete. Partial writes can persist. Refresh and reconcile both devices before retrying.
+
+## Calendar agreements
+
+Tom distinguishes first Tuesday of the month from every four weeks. Existing contracts remain unchanged by migration 152. The client editor exposes calendar scheduling when clients.calendar_monthly is available. Choose Monthly by weekday and an actual anchor on day 1–28. This stores RMS-MON with calendar_monthly true. Legacy RMS-MON without the flag and RMS-EFW both retain 28-day behavior. Never infer a conversion from frequency alone. No fifth or last weekday rule. Claire redirects monthly changes to the editor.
+
+The tests cover first Tuesdays on 2026-09-01 and 2026-10-06, compared with four-week visits on 2026-09-01 and 2026-09-29. A shifted next visit covers its calendar month. Review moves across month boundaries separately. Projection is insert-only and skips a month already containing a visit, including cancellations. It does not clean up previously booked future appointments. Confirm the actual agreement and review future jobs before switching a client.
 
 ## Verification
 
-Run these from the repository root with Node 22.
+All 191 JavaScript test files passed on the final run, plus the separate SQL fixture. This includes 46 engine checks and 19 Chrome smoke checks.
+
+Run the targeted checks with Node 22.
 
     TZ=America/New_York node tests/coverage-reliability.test.js
     node tests/scheduling-engine.test.js
     node tests/schedule-restructure-tool.test.js
-    node tests/index-html-loads-without-uncaught-errors.puppeteer.test.js
 
-173 isolated test files passed, plus client preference import, legacy roster, team hours rollback and the Chrome smoke suite (19 checks across three mock session types). The legacy roster and team hours fixtures logged missing auxiliary helper warnings but exited successfully. 14 other files were not run (six Playwright, four Puppeteer, three PostgreSQL and Browserbase). Browser smoke verifies boot and selected controls, not a complete dispatch session.
+Run tests/calendar-projection.sql only with psql in a new, empty, disposable database. It creates fixture roles and tables and includes migration 152. It exercises projection, date shifts, repeat runs, cancellations and drift reporting. The fixture substitutes the 28-day interval lookup and uses a minimal schema.
 
-## Before release
+Mac verification used local Chrome for Playwright and Puppeteer, a temporary Deno install for the simulated Browserbase login, and PostgreSQL 17 with private socket directories and en_US.UTF-8. Local test launchers substituted platform-specific binary paths, including PostgreSQL 17 for the Linux-only 16 path. Tests use mock data. The GPS click fixture now supplies the missing no-manual-override lookup. Legacy roster and team hours fixtures still log auxiliary helper warnings.
 
-1. Run remaining integration suites in an isolated environment. Exercise simultaneous dispatchers, queued writes, and refresh from a second device. Check move approval against current receiving capacity and staff availability. Reconcile partial saves. No live webhook or notification tests.
-2. Compare preview, client-edit slot overrides and migration 102 projection with synthetic moved and cancelled occurrences. A next date alone cannot represent every exception. Preserve MON and EFW as 28 days until explicit calendar recurrence is added across storage, editor and projection. Never silently convert existing clients.
-3. Check travel gaps, flexible stops and staffing in the full plan before automatic dispatch. Keep the January optimizer cutoff intact.
+## Before production
+
+1. Test migration 152 against a complete staging schema, with webhooks disabled. Exercise the editor, existing slot overrides and reload on a second device. Reconcile existing future jobs. Leave cron unchanged.
+2. Replay representative multi-absence mornings, including simultaneous dispatchers, partial saves, break windows, depot departures, shift end, and real route comparisons. The engine considers one form and its worst date at a time. It does not jointly optimize multiple absences.
+3. Keep dispatcher approval and the January optimizer cutoff. No automatic messages or live deployment authorized.

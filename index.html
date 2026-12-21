@@ -6036,6 +6036,8 @@ window.PentaClients = (function() {
       ph: r.phone,
       em: r.email,
       fc: _normalizeFreqCode(r.frequency),
+      calendar_monthly: r.calendar_monthly === true,
+      calendar_supported: typeof r.calendar_monthly === 'boolean',
       last: _isoToMDY(r.last_service_date),
       next: _isoToMDY(r.next_service_date),
       anchor: _isoToMDY(r.anchor_date),
@@ -6146,6 +6148,7 @@ window.PentaClients = (function() {
     if (H.call(src, 'zone'))  out.zone              = src.zone == null ? null : src.zone;
     if (H.call(src, 'ph'))    out.phone             = src.ph == null ? null : src.ph;
     if (H.call(src, 'em'))    out.email             = src.em == null ? null : src.em;
+    if (H.call(src, 'calendar_monthly')) out.calendar_monthly = !!src.calendar_monthly;
     if (H.call(src, 'fc'))    out.frequency         = _stripFreqSpaces(src.fc);
     if (H.call(src, 'last'))  out.last_service_date = _mdyToIso(src.last);
     if (H.call(src, 'next'))  out.next_service_date = _mdyToIso(src.next);
@@ -17263,6 +17266,7 @@ function toggleFilters() {
 function buildSchedule(c) {
   if (!c.next || c.fc === 'OMS') return [];
   if (c.status === 'paused' || c.status === 'inactive') return [];
+  const monthly = c.calendar_monthly && c.fc === 'RMS - MON';
   const intervalDays = {'RMS - WEK':7,'RMS - EOW':14,'RMS - ETW':21,'RMS - EFW':28,'RMS - MON':28}[c.fc];
   if (!intervalDays) return [];
   const baseDate = c.anchor || c.next;
@@ -17286,14 +17290,20 @@ function buildSchedule(c) {
       if (!isNaN(nd)) nextDateObj = nd;
     }
   }
+  const anchor = new Date(d);
+  if (monthly) {
+    if (!c.anchor || anchor.getDate() > 28) return [];
+    // A one-off move replaces the occurrence in that calendar month.
+    if (nextDateObj) d = _calendarVisit(anchor, nextDateObj, 1);
+  }
   // Calendar days survive DST. Seek directly to the cycle after the override
   // so a long-standing anchor does not consume the eight displayed slots.
-  if (nextDateObj && d <= nextDateObj) {
+  if (!monthly && nextDateObj && d <= nextDateObj) {
     const elapsed = Math.round((nextDateObj - d) / 86400000);
     d.setDate(d.getDate() + (Math.floor(elapsed / intervalDays) + 1) * intervalDays);
   }
   // An early visit also consumes its nearest cycle.
-  if (nextDateObj && Math.round((d - nextDateObj) / 86400000) * 2 < intervalDays) {
+  if (!monthly && nextDateObj && Math.round((d - nextDateObj) / 86400000) * 2 < intervalDays) {
     d.setDate(d.getDate() + intervalDays);
   }
   const results = [];
@@ -17315,7 +17325,8 @@ function buildSchedule(c) {
       rel,
       diff
     });
-    d.setDate(d.getDate() + intervalDays);
+    if (monthly) d = _calendarVisit(anchor, d, 1);
+    else d.setDate(d.getDate() + intervalDays);
   }
   if (hasOverride && nextDateObj) {
     const nDiff = Math.round((nextDateObj - today) / 86400000);
@@ -30858,6 +30869,11 @@ async function _executeClaireToolCallInner(toolCall, message) {
     var newFreq = freqMap[(input.new_frequency||'').toLowerCase()];
     if (!newFreq) { _claireLastToolResult = 'Unknown frequency: "'+input.new_frequency+'". Valid: weekly, every 2 weeks, every 3 weeks, every 4 weeks, monthly, one-time.'; claireReply('I don\'t recognize that frequency. Try: weekly, every 2 weeks, every 3 weeks, every 4 weeks, or monthly.'); return; }
 
+    if (fClient.calendar_monthly || newFreq.fc === 'RMS - MON') {
+      _claireLastToolResult = 'Use the client editor to confirm the calendar weekday and anchor or choose every four weeks.';
+      claireReply(_claireLastToolResult);
+      return;
+    }
     var oldFreq = fClient.freq || 'unknown';
 
     // Update client record
@@ -35451,6 +35467,8 @@ function getUnifiedRoster(asOfDate) {
             ? (fe.team_at_termination || (typeof _pentaDeriveTeamAtTermination === 'function' ? _pentaDeriveTeamAtTermination(fe) : null))
             : null),
           role: Array.isArray(fe.role) ? fe.role : [],
+          is_driver: !!fe.is_driver,
+          is_team_leader: !!fe.is_team_leader,
           depot: null,
           fromFacade: true,
           // Admin/Office designation (migration 113). Every roster-
@@ -35627,6 +35645,67 @@ function isSalariedAdmin(emp) {
 // Pure function: no DOM, no DB writes. Reads jobs[], PentaEmployees cache,
 // and dailyAssignments via getEmployeeTeam/getTeamEmployees helpers.
 // ═══════════════════════════════════════════════════════════════════════
+function _coverageRole(person, code) {
+  return !!person && ((Array.isArray(person.role) && person.role.includes(code)) ||
+    !!person[code === 'D' ? 'is_driver' : 'is_team_leader']);
+}
+
+function _coverageStaffed(crew) {
+  return crew.length >= 2 && ['D','TL'].every(function (role) {
+    return crew.some(function (e) { return _coverageRole(e, role); });
+  });
+}
+
+function _coverageExcluded(job, crew) {
+  var c = window.PentaClients && window.PentaClients.getClient(job.clientId);
+  if (!c) return true;
+  var avoid = window.PentaClientAvoid && c.uuid ? window.PentaClientAvoid.listFor(c.uuid) : [];
+  return crew.some(function (e) { return avoid.includes(e.id) || (e.uuid && avoid.includes(e.uuid)); });
+}
+
+// Read-only. No network requests while computing suggestions. The existing
+// drive cache explicitly marks its straight-line fallback as estimated.
+function _coverageRoute(stops, team, durationScale) {
+  var depot = _driveOfficeFor(team);
+  var ordered = stops.slice().sort(function(a,b) { return jobStartMins(a) - jobStartMins(b); });
+  var prev = depot, end = null, minutes = 0, estimated = false, feasible = true;
+  if (!depot || !window.PentaDriveLegs) return null;
+  for (var i = 0; i <= ordered.length; i++) {
+    var job = ordered[i];
+    var dest = job ? _getJobCoords(job) : depot;
+    if (!dest) return null;
+    var leg = window.PentaDriveLegs.peek(prev, dest);
+    if (!leg || !Number.isFinite(leg.mins) || leg.mins < 0) return null;
+    estimated = estimated || !!leg.est;
+    minutes += Math.ceil(leg.mins);
+    if (job) {
+      var start = jobStartMins(job);
+      var duration = Math.ceil(getJobDurationMins(job) * (durationScale || 1));
+      if (start == null || !(duration > 0)) return null;
+      if (end != null && end + Math.ceil(leg.mins) > start) feasible = false;
+      end = start + duration;
+    }
+    prev = dest;
+  }
+  return { minutes: minutes, estimated: estimated, feasible: feasible };
+}
+
+// Suggestions are persisted. Recalculate after any review dialog so the
+// dispatcher cannot unknowingly apply a different plan or outdated timing.
+function _coverageStillCurrent(payload) {
+  if (!payload.absent_id) return false;
+  var fresh = _computeFormSuggestion({employee_id:payload.absent_id}, {severity:'red', affectedDates:[payload.date]});
+  if (!fresh || fresh.payload.type !== payload.type) return false;
+  var next = fresh.payload;
+  if (payload.type === 'swap') return next.source_team === payload.source_team &&
+    next.target_employee_id === payload.target_employee_id && next.original_team === payload.original_team;
+  return next.moves.length === payload.moves.length && next.moves.every(function (m,i) {
+    return ['job_id','client_id','from_team','to_team','time','added_drive_minutes','estimated'].every(function (key) {
+      return m[key] === payload.moves[i][key];
+    });
+  });
+}
+
 function _computeFormImpact(form) {
   if (!form || !form.type) {
     return { severity: 'green', reason: 'Form missing type', affectedDates: [] };
@@ -35670,24 +35749,24 @@ function _computeFormImpact(form) {
 
   dates.forEach(function(dateStr) {
     var team = (typeof getEmployeeTeam === 'function')
-      ? getEmployeeTeam(emp.id, dateStr)
+      ? getEmployeeTeam(emp.legacy_roster_id || emp.id, dateStr)
       : (emp.defaultTeam || emp.team || null);
     if (!team) return; // no team that day → no impact
 
     var teamJobs = (typeof jobs !== 'undefined' && Array.isArray(jobs))
-      ? jobs.filter(function(j){ return j.date === dateStr && j.team === team && !j.cancelled; })
+      ? jobs.filter(function(j){ return j.date === dateStr && j.team === team && !j.cancelled && !j.done; })
       : [];
     if (!teamJobs.length) return; // no jobs → green for this day
 
     var teamEmps = (typeof getTeamEmployees === 'function')
       ? getTeamEmployees(team, dateStr) : [];
-    var others = teamEmps.filter(function(e){ return e.id !== emp.id; });
+    var others = teamEmps.filter(function(e){ return e.id !== (emp.legacy_roster_id || emp.id) && e.uuid !== emp.id; });
     var jobCount = teamJobs.length;
 
-    var driversTotal = teamEmps.filter(function(e){ return e.is_driver; });
-    var leadersTotal = teamEmps.filter(function(e){ return e.is_team_leader; });
-    var otherDrivers = others.filter(function(e){ return e.is_driver; });
-    var otherLeaders = others.filter(function(e){ return e.is_team_leader; });
+    var driversTotal = teamEmps.filter(function(e){ return _coverageRole(e, 'D'); });
+    var leadersTotal = teamEmps.filter(function(e){ return _coverageRole(e, 'TL'); });
+    var otherDrivers = others.filter(function(e){ return _coverageRole(e, 'D'); });
+    var otherLeaders = others.filter(function(e){ return _coverageRole(e, 'TL'); });
 
     var sev = 'green';
     var reason = '';
@@ -35699,10 +35778,10 @@ function _computeFormImpact(form) {
     } else if (others.length === 1) {
       sev = 'red';
       reason = team + ' has ' + jobCount + ' job' + (jobCount===1?'':'s') + ' on ' + dateStr + ' and would drop to 1 employee';
-    } else if (emp.is_driver && otherDrivers.length === 0 && driversTotal.length > 0) {
+    } else if (_coverageRole(emp, 'D') && otherDrivers.length === 0 && driversTotal.length > 0) {
       sev = 'red';
       reason = empName + ' is the only driver on ' + team + ' for ' + dateStr;
-    } else if (emp.is_team_leader && otherLeaders.length === 0 && leadersTotal.length > 0) {
+    } else if (_coverageRole(emp, 'TL') && otherLeaders.length === 0 && leadersTotal.length > 0) {
       sev = 'red';
       reason = empName + ' is the only team leader on ' + team + ' for ' + dateStr;
     } else if (jobCount >= 5 && (others.length / Math.max(teamEmps.length, 1)) <= 0.5) {
@@ -35713,10 +35792,10 @@ function _computeFormImpact(form) {
     else if (jobCount >= 4 && others.length === 2) {
       sev = 'yellow';
       reason = team + ' has ' + jobCount + ' jobs on ' + dateStr + ' and would drop to 2 employees';
-    } else if (emp.is_driver && otherDrivers.length === 1 && driversTotal.length === 2) {
+    } else if (_coverageRole(emp, 'D') && otherDrivers.length === 1 && driversTotal.length === 2) {
       sev = 'yellow';
       reason = empName + ' is one of two drivers on ' + team + ' for ' + dateStr;
-    } else if (emp.is_team_leader && otherLeaders.length >= 1) {
+    } else if (_coverageRole(emp, 'TL') && otherLeaders.length >= 1) {
       sev = 'yellow';
       reason = empName + ' is team leader and one other leader is scheduled on ' + dateStr;
     }
@@ -35792,6 +35871,15 @@ function _pentaIsoToLocalDate(iso) {
 // logic, not a second, independently-derived copy of it.
 var _SCHED_FREQ_INTERVAL_DAYS = { 'RMS - WEK': 7, 'RMS - EOW': 14, 'RMS - ETW': 21, 'RMS - EFW': 28, 'RMS - MON': 28 };
 
+// First through fourth weekday, anchored to an actual service date.
+// Never infer "last" from a fourth or fifth occurrence.
+function _calendarVisit(anchor, month, offset) {
+  var first = new Date(month.getFullYear(), month.getMonth() + offset, 1);
+  var week = Math.floor((anchor.getDate() - 1) / 7);
+  first.setDate(1 + 7 * week + (anchor.getDay() - first.getDay() + 7) % 7);
+  return first;
+}
+
 function _pentaDatesMatchFrequency(client, dateStr) {
   if (!client || client.status === 'paused' || client.status === 'inactive') return false;
   var target = _pentaIsoToLocalDate(dateStr);
@@ -35806,6 +35894,15 @@ function _pentaDatesMatchFrequency(client, dateStr) {
   if (!intervalDays) return false;
   var base = _pentaMdyToLocalDate(client.anchor || client.next);
   if (!base) return false;
+
+  if (client.calendar_monthly && client.fc === 'RMS - MON') {
+    if (!client.anchor || base.getDate() > 28) return false;
+    var next = _pentaMdyToLocalDate(client.next);
+    if (next && next.getFullYear() === target.getFullYear() && next.getMonth() === target.getMonth()) {
+      return next.getTime() === target.getTime();
+    }
+    return target >= base && _calendarVisit(base, target, 0).getTime() === target.getTime();
+  }
 
   // Migration 007 follow-up (same as buildSchedule): when anchor and
   // next disagree, `next` is a one-off shift of a single occurrence --
@@ -35981,6 +36078,7 @@ function validateScheduleHardRules(proposal, config) {
       }
     });
 
+    var previousStop = Object.create(null);
     var busyUntil = Object.create(null);
     var seenVisits = new Set();
     var cancellations = new Set();
@@ -35996,6 +36094,19 @@ function validateScheduleHardRules(proposal, config) {
             description: 'Team ' + job.team + ' has overlapping jobs on ' + dateStr + '.',
             suggestedFix: { action: 'review_manually', jobId: job.id } });
         }
+        var prior = previousStop[job.team];
+        if (prior && start >= busyUntil[job.team] && window.PentaDriveLegs && typeof _getJobCoords === 'function') {
+          var travel = window.PentaDriveLegs.peek(_getJobCoords(prior), _getJobCoords(job));
+          var gap = start - busyUntil[job.team];
+          if (travel && Math.ceil(travel.mins) > gap) {
+            addViolation({ ruleId: 'hard_travel', ruleName: 'Not enough drive time', severity: 'hard',
+              date: dateStr, teamId: job.team, clientId: job.clientId,
+              description: job.team + ' has ' + gap + ' min for a ' + Math.ceil(travel.mins) +
+                ' min drive' + (travel.est ? ' (estimated)' : '') + ' before ' + job.time + '.',
+              suggestedFix: { action: 'review_manually', jobId: job.id } });
+          }
+        }
+        previousStop[job.team] = job;
         busyUntil[job.team] = Math.max(busyUntil[job.team] || 0, start + getJobDurationMins(job));
       }
       if (job.clientId && seenVisits.has(job.clientId)) {
@@ -36398,21 +36509,19 @@ function _computeFormSuggestion(form, impact) {
   if (!emp) return null;
 
   var team = (typeof getEmployeeTeam === 'function')
-    ? getEmployeeTeam(emp.id, dateStr)
+    ? getEmployeeTeam(emp.legacy_roster_id || emp.id, dateStr)
     : (emp.defaultTeam || emp.team || null);
   if (!team) return null;
 
   var teamJobs = (typeof jobs !== 'undefined' && Array.isArray(jobs))
-    ? jobs.filter(function(j){ return j.date === dateStr && j.team === team && !j.cancelled; })
+    ? jobs.filter(function(j){ return j.date === dateStr && j.team === team && !j.cancelled && !j.done; })
     : [];
   if (!teamJobs.length) return null;
 
   var teamEmps = (typeof getTeamEmployees === 'function')
     ? getTeamEmployees(team, dateStr) : [];
-  var others = teamEmps.filter(function(e){ return e.id !== emp.id; });
+  var others = teamEmps.filter(function(e){ return e.id !== (emp.legacy_roster_id || emp.id) && e.uuid !== emp.id; });
 
-  var needsDriver = !!emp.is_driver && others.filter(function(e){ return e.is_driver; }).length === 0;
-  var needsLeader = !!emp.is_team_leader && others.filter(function(e){ return e.is_team_leader; }).length === 0;
 
   // ── Strategy 1: pull employee from a slack team ──
   var swap = null;
@@ -36439,17 +36548,22 @@ function _computeFormSuggestion(form, impact) {
         ? jobs.filter(function(j){ return j.date === dateStr && j.team === t && !j.cancelled; })
         : [];
       if (teamJobsT.length >= 4) return;
-      // Find a candidate matching the role we need, who is NOT a leader of their team
+      // Fewer cleaners on the donor route can lengthen each visit.
+      var donor = _coverageRoute(teamJobsT, t, teamEmpsT.length / (teamEmpsT.length - 1));
+      var recipient = _coverageRoute(teamJobs, team);
+      if ((teamJobsT.length && (!donor || !donor.feasible)) || !recipient || !recipient.feasible) return;
       teamEmpsT.forEach(function(cand) {
-        if (cand.is_team_leader) return; // never poach a leader from their own team
-        if (needsDriver && !cand.is_driver) return;
-        if (needsLeader && !cand.is_team_leader) return;
+        if (!others.length || cand.id === (emp.legacy_roster_id || emp.id)) return;
+        var remaining = teamEmpsT.filter(function (e) { return e.id !== cand.id; });
+        if (!_coverageStaffed(remaining) || !_coverageStaffed(others.concat(cand))) return;
+        if (teamJobs.some(function (job) { return _coverageExcluded(job, [cand]); })) return;
         slackCandidates.push({
           target_employee_id: cand.id,
           target_employee_name: cand.name || ((cand.first_name||'') + ' ' + (cand.last_name||'')).trim(),
           source_team: t,
           source_team_employees: teamEmpsT.length,
           source_team_jobs: teamJobsT.length,
+          estimated: recipient.estimated || (donor && donor.estimated),
           original_team: team,
         });
       });
@@ -36466,8 +36580,8 @@ function _computeFormSuggestion(form, impact) {
         strategy: 'swap',
         summary: 'Pull ' + best.target_employee_name + ' from ' + best.source_team
           + ' (' + best.source_team_employees + ' employees on ' + best.source_team_jobs
-          + ' jobs ' + dateStr + ') to cover ' + team,
-        payload: { type: 'swap', target_employee_id: best.target_employee_id,
+          + ' jobs ' + dateStr + ') to cover ' + team + (best.estimated ? ' (estimated travel, verify)' : ''),
+        payload: { type: 'swap', absent_id: form.employee_id, source_team: best.source_team, target_employee_id: best.target_employee_id,
           target_employee_name: best.target_employee_name,
           original_team: best.original_team, date: dateStr },
         disruption: 1,
@@ -36476,8 +36590,7 @@ function _computeFormSuggestion(form, impact) {
   } catch (e) { console.warn('[suggestion] strategy 1 failed', e); }
 
   // ── Strategy 2: move this team's jobs to nearby teams with capacity ──
-  // For each affected job, find the closest-by-haversine team that has
-  // capacity (current jobs < 4-week avg). Aggregate moves and score.
+  // Reprice the receiving route after each reserved stop, including both adjacent drives.
   var move = null;
   try {
     var typicalByTeam = {};
@@ -36499,15 +36612,17 @@ function _computeFormSuggestion(form, impact) {
     }
 
     var moves = [];
-    var totalDistance = 0;
+    var totalDrive = 0;
+    var estimated = false;
     var allViable = true;
     var reserved = Object.create(null);
 
-    teamJobs.forEach(function(j) {
+    teamJobs.slice().sort(function(a,b) { return jobStartMins(a) - jobStartMins(b); }).forEach(function(j) {
       var client = (window.PentaClients && window.PentaClients.getClient)
         ? window.PentaClients.getClient(j.clientId) : null;
-      var clientLat = client && client.lat;
-      var clientLng = client && client.lng;
+      var arrival = jobStartMins(j);
+      if (!client || arrival == null || (client.pref_time_is_hard &&
+          !_pentaSchedTimeWithinWindow(arrival, client.pref_time))) { allViable = false; return; }
       var clientName = (j.clientName || (client ? ((client.fn||'') + ' ' + (client.ln||'')).trim() : 'Client'));
 
       var bestAlt = null;
@@ -36517,31 +36632,22 @@ function _computeFormSuggestion(form, impact) {
         var pending = reserved[t] || [];
         if (teamJobsT.length + pending.length >= _typical(t)) return;
         var incoming = Object.assign({}, j, { team: t });
-        var start = jobStartMins(incoming);
-        if (start != null && teamJobsT.concat(pending).some(function (other) {
-          var otherStart = jobStartMins(other);
-          return otherStart != null && start < otherStart + getJobDurationMins(other)
-            && otherStart < start + getJobDurationMins(incoming);
-        })) return;
+        var crew = getTeamEmployees(t, dateStr);
+        if (!_coverageStaffed(crew) || _coverageExcluded(j, crew)) return;
         if (client && client.pref_team_is_hard) {
           var preferred = client.pref_team_id && window.PentaTeams && window.PentaTeams.getById
             ? window.PentaTeams.getById(client.pref_team_id) : null;
           if (!preferred || preferred.name !== t) return;
         }
 
-        // Distance: compare to nearest job already on team t that day
-        var minDist = null;
-        teamJobsT.forEach(function(jt) {
-          var c2 = (window.PentaClients && window.PentaClients.getClient)
-            ? window.PentaClients.getClient(jt.clientId) : null;
-          var d = _haversineMiles(clientLat, clientLng, c2 && c2.lat, c2 && c2.lng);
-          if (d != null && (minDist == null || d < minDist)) minDist = d;
-        });
-        if (minDist == null) minDist = 99; // unknown distance — penalize but allow
-        if (minDist > 10) return; // out of 10-mile radius
-
-        if (!bestAlt || minDist < bestAlt.distance_miles) {
-          bestAlt = { to_team: t, distance_miles: minDist };
+        var route = teamJobsT.concat(pending);
+        var before = _coverageRoute(route, t);
+        var after = _coverageRoute(route.concat(incoming), t);
+        if (!before || !after || !after.feasible) return;
+        var delta = after.minutes - before.minutes;
+        var est = before.estimated || after.estimated;
+        if (!bestAlt || delta < bestAlt.delta || (delta === bestAlt.delta && !est && bestAlt.est)) {
+          bestAlt = { to_team: t, delta: delta, est: est };
         }
       });
 
@@ -36549,27 +36655,27 @@ function _computeFormSuggestion(form, impact) {
       moves.push({
         job_id: j.id, client_name: clientName, client_id: j.clientId,
         from_team: team, to_team: bestAlt.to_team,
-        distance_miles: Math.round(bestAlt.distance_miles * 10) / 10,
+        added_drive_minutes: bestAlt.delta, estimated: bestAlt.est,
         time: j.time || null,
       });
       var destination = bestAlt.to_team;
       if (!reserved[destination]) reserved[destination] = [];
       reserved[destination].push(Object.assign({}, j, { team: destination }));
-      totalDistance += bestAlt.distance_miles;
+      totalDrive += bestAlt.delta;
+      estimated = estimated || bestAlt.est;
     });
 
     if (allViable && moves.length) {
-      var summaryStr = moves.length === 1
-        ? 'Move ' + moves[0].client_name + (moves[0].time ? ' at ' + moves[0].time : '')
-            + ' to ' + moves[0].to_team + ' (' + moves[0].distance_miles + ' mi from their next job)'
-        : 'Move ' + moves.length + ' jobs to neighboring teams (avg '
-            + Math.round(totalDistance / moves.length * 10) / 10 + ' mi from their next jobs)';
+      var summaryStr = 'Move ' + moves.map(function(m) {
+        return m.client_name + ' at ' + m.time + ' to ' + m.to_team;
+      }).join(', ') + '. Receiving routes: ' + (totalDrive >= 0 ? '+' : '') + totalDrive
+        + ' min driving' + (estimated ? ' (estimated, verify before applying)' : ' (cached road times)');
       move = {
         strategy: 'move',
         summary: summaryStr,
-        payload: { type: 'move', date: dateStr, moves: moves },
-        // 2 per job + 0.1 per mile of distance
-        disruption: moves.length * 2 + totalDistance * 0.1,
+        payload: { type: 'move', absent_id: form.employee_id, date: dateStr, moves: moves },
+        // Prefer an equally feasible staffing change over disrupting several clients.
+        disruption: moves.length * 2 + Math.max(0, totalDrive) / 10,
       };
     }
   } catch (e) { console.warn('[suggestion] strategy 2 failed', e); }
@@ -36594,6 +36700,7 @@ async function _executeFormSuggestion(suggestion) {
       if (!window.PentaAssignments || !window.PentaAssignments.assign) {
         return { ok: false, error: 'Assignment service unavailable' };
       }
+      if (!_coverageStillCurrent(payload)) return {ok:false, error:'Staffing changed. Recalculate coverage.'};
       var saved = await assignEmployee(payload.target_employee_id, payload.original_team, payload.date);
       if (!saved) return { ok: false, error: 'Coverage assignment was not saved' };
       var summary = 'Assigned ' + (payload.target_employee_name || 'employee')
@@ -36615,7 +36722,7 @@ async function _executeFormSuggestion(suggestion) {
         var _fgRes = await window.PentaMoveGuard.reviewBatch(_fgItems, 'Check these coverage moves', { source: 'coverage' });
         if (_fgRes.action === 'cancel') return { ok: false, error: 'Cancelled -- nothing was moved.' };
       }
-      if (!payload.moves.length || payload.moves.some(function (mv) {
+      if (!_coverageStillCurrent(payload) || !payload.moves.length || payload.moves.some(function (mv) {
         var job = jobs.find(function (x) { return x.id === mv.job_id; });
         return !job || job.cancelled || job.done || job.team !== mv.from_team || job.date !== payload.date;
       })) return { ok: false, error: 'Schedule changed. Recalculate coverage.' };
@@ -48784,8 +48891,9 @@ function openClientEdit(clientId) {
     {v:'RMS - WEK', l:'Weekly'},
     {v:'RMS - EOW', l:'Every 2 weeks'},
     {v:'RMS - ETW', l:'Every 3 weeks'},
-    {v:'RMS - EFW', l:'Every 4 weeks (Monthly+)'},
-    {v:'RMS - MON', l:'Monthly'},
+    {v:'RMS - EFW', l:'Every 4 weeks (28 days)'},
+    {v:'RMS - MON', l:'Legacy monthly code (28 days)'},
+    ...(c.calendar_supported ? [{v:'calendar', l:'Monthly by weekday (1st–4th)'}] : []),
     {v:'OMS', l:'One-time'},
   ];
 
@@ -48920,7 +49028,7 @@ function openClientEdit(clientId) {
       <div>
         <div style="font-size:13px;color:var(--muted);margin-bottom:4px;font-weight:500">Frequency</div>
         <select id="ce-freq" class="field-input" style="width:100%">
-          ${freqOptions.map(f => `<option value="${f.v}" ${c.fc===f.v?'selected':''}>${f.l}</option>`).join('')}
+          ${freqOptions.map(f => `<option value="${f.v}" ${(c.calendar_monthly && c.fc==='RMS - MON' ? 'calendar' : c.fc)===f.v?'selected':''}>${f.l}</option>`).join('')}
         </select>
       </div>
       <div>
@@ -49656,7 +49764,9 @@ async function saveClientEdit(clientId) {
   if (!cleanPhones.some(function(p){ return p.primary; }) && cleanPhones.length) cleanPhones[0].primary = true;
   var primaryPhone = (cleanPhones.find(function(p){ return p.primary; }) || cleanPhones[0] || {}).number || '';
 
-  const newFreq = document.getElementById('ce-freq').value;
+  const selection = document.getElementById('ce-freq').value;
+  const calendarMonthly = selection === 'calendar';
+  const newFreq = calendarMonthly ? 'RMS - MON' : selection;
   // Migration 007 follow-up: Next Clean Date is no longer manually set in the
   // form — it's auto-derived from the schedule projection (see PentaClients
   // ._recomputeClientNext, called below). Anchor is the only date the user
@@ -49668,9 +49778,13 @@ async function saveClientEdit(clientId) {
     var pA = ceAnchorRaw.split('-');
     newAnchor = pA[1] + '/' + pA[2] + '/' + pA[0];
   }
-  if (!newAnchor || newAnchor === c.next) newAnchor = null;
+  if (calendarMonthly && (!newAnchor || !_pentaMdyToLocalDate(newAnchor) || _pentaMdyToLocalDate(newAnchor).getDate() > 28)) {
+    alert('Choose an anchor in the first four weeks, such as the first Tuesday. Fifth weekdays do not occur every month.');
+    return;
+  }
+  if (!newAnchor || (!calendarMonthly && newAnchor === c.next && !c.anchor)) newAnchor = null;
   var oldAnchor = c.anchor || null;
-  const freqChanged = newFreq !== c.fc;
+  const freqChanged = newFreq !== c.fc || calendarMonthly !== !!c.calendar_monthly;
 
   var _selectedDays = [];
   document.querySelectorAll('#ce-pref-day-chips .ce-day-chip').forEach(function(btn){
@@ -49707,6 +49821,7 @@ async function saveClientEdit(clientId) {
     })()
   };
   editPatch.anchor = newAnchor;
+  if (c.calendar_supported) editPatch.calendar_monthly = calendarMonthly;
 
   // PR #148 — sqft data-quality flag. Editing this field always marks the
   // value 'manual', protecting it from maidsEnrichMissingSqft's auto-fill
@@ -65323,6 +65438,9 @@ function autoGenerateSchedule() {
     if (clientForStatus && (clientForStatus.status === 'paused' || clientForStatus.status === 'inactive')) {
       return;
     }
+    // Calendar contracts are projected by the monthly engine, never the
+    // legacy sheet interval generator. Preserve their existing projections.
+    if (clientForStatus && clientForStatus.calendar_monthly) return;
     var freq = lastJob.freq || (clientForStatus ? (clientForStatus.fc || clientForStatus.freq || '') : '');
     var interval = freqDays(freq);
     if (interval === 0) return;
@@ -65373,7 +65491,11 @@ function autoGenerateSchedule() {
   });
 
   // Add generated jobs - remove old auto-generated ones and replace
-  jobs = jobs.filter(function(j) { return !j.autoGenerated; }).concat(generated);
+  jobs = jobs.filter(function(j) {
+    if (!j.autoGenerated) return true;
+    var client = window.PentaClients && window.PentaClients.getClient(j.clientId);
+    return client && client.calendar_monthly;
+  }).concat(generated);
   saveJobs();
 }
 

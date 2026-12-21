@@ -195,6 +195,24 @@ async function main() {
     check('two-hour visit followed by ' + time, rules.includes('hard_overlap'), time !== '11:00');
   }
 
+  {
+    const f = baseFixture();
+    const { sandbox:b } = buildSandbox(f);
+    const c = {...f.clients[0],fc:'RMS - MON',calendar_monthly:true,anchor:'09/01/2026',next:'09/01/2026'};
+    check('monthly skips fifth Tuesday',b._pentaDatesMatchFrequency(c,'2026-09-29'),false);
+    check('monthly returns first Tuesday',b._pentaDatesMatchFrequency(c,'2026-10-06'),true);
+    check('four weeks gets second September visit',b._pentaDatesMatchFrequency({...c,fc:'RMS - EFW'},'2026-09-29'),true);
+    f.clients.push({...f.clients[0],id:'CL2',uuid:'CL2-uuid'});
+    f.jobs.push({...f.jobs[0],id:'J2',clientId:'CL2',time:'11:15'});
+    b._getJobCoords = j => j;
+    for (const mins of [15,16]) {
+      b.window.PentaDriveLegs = {peek:()=>({mins,est:true})};
+      const plan = await b.buildScheduleProposal('2026-06-01','2026-06-01',{});
+      const result = b.validateScheduleHardRules(plan,{});
+      check('15 min gap with '+mins+' min travel',result.violations.some(v=>v.ruleId==='hard_travel'),mins>15);
+    }
+  }
+
   // --- validateScheduleHardRules: a clean schedule passes ---
   {
     const fx = baseFixture();

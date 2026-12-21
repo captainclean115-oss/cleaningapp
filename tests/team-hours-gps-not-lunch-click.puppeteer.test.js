@@ -90,6 +90,7 @@ const FIXTURE_HTML = `<!DOCTYPE html>
     window.alert = function(msg) { window.__alerts.push(msg); };
 
     window.PentaHourOverrides = {};
+    function getEmpHours() { return null; } // No manual override in this GPS-only fixture.
 
     // Small in-memory fake standing in for the real Supabase-backed
     // PentaLunchFlags facade (migration 101) -- same shape/contract
