@@ -5,6 +5,7 @@
 //   * status (on / off / problem), Send test, Turn off (asks first), Remove
 //   * recent changes with plain summaries; Failed has Retry
 //   * managers see the status but can't change it
+//   * gb02: Grokbot key box (hidden input, emptied after save, only last 4 shown)
 // All data is made up.
 //
 // Run with: node tests/grokbot-admin.playwright.test.js
@@ -61,6 +62,7 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
         if (name === 'set_grokbot_active') { window.__gb.active = args.p_active; return Promise.resolve({ data: null, error: null }); }
         if (name === 'remove_grokbot_webhook') { window.__gb = { configured: false, active: false, recent: [] }; return Promise.resolve({ data: null, error: null }); }
         if (name === 'retry_grokbot_send') return Promise.resolve({ data: null, error: null });
+        if (name === 'set_grokbot_key') { window.__gb.has_key = true; window.__gb.key_hint = '...' + String(args.p_key).slice(-4); window.__gb.consecutive_failures = 0; window.__gb.last_error = null; return Promise.resolve({ data: null, error: null }); }
         return Promise.resolve({ data: null, error: null });
       },
       functions: { invoke: function() { return Promise.resolve({ data: {}, error: null }); } }
@@ -139,6 +141,27 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
   ok('shows a problem when Grokbot is not answering', /Problem: no answer from Grokbot/.test(r), r);
   await page.evaluate(() => { window.__gb.consecutive_failures = 0; });
 
+  // Grokbot key (gb02)
+  await page.evaluate(() => { window.__gb.consecutive_failures = 1; window.__gb.last_error = 'Grokbot answered 401'; window.__gb.has_key = false; });
+  await open();
+  r = await page.evaluate(() => ({ ks: document.getElementById('admin-grokbot-keystate').innerText, hint: !!document.getElementById('admin-grokbot-keyhint'),
+                                   type: document.getElementById('admin-grokbot-key') && document.getElementById('admin-grokbot-key').type }));
+  ok('a 401 says Grokbot wants a key, with a hidden key box', /Key: none/.test(r.ks) && r.hint && r.type === 'password', JSON.stringify(r));
+  await page.click('#admin-grokbot-savekey');
+  r = await page.evaluate(() => window.__calls.filter(c => c[0] === 'set_grokbot_key').length);
+  ok('an empty key is not sent', r === 0);
+  await page.fill('#admin-grokbot-key', 'made-up-key-abcd1234');
+  await page.click('#admin-grokbot-savekey');
+  await page.waitForTimeout(250);
+  r = await page.evaluate(() => {
+    var c = window.__calls.filter(c => c[0] === 'set_grokbot_key');
+    var inp = document.getElementById('admin-grokbot-key');
+    return { n: c.length, key: c[0] && c[0][1].p_key, empty: !inp || inp.value === '', inPage: document.getElementById('admin-view').innerHTML.includes('abcd1234'),
+             ks: document.getElementById('admin-grokbot-keystate').innerText, hint: !!document.getElementById('admin-grokbot-keyhint') };
+  });
+  ok('saving sends the key once', r.n === 1 && r.key === 'made-up-key-abcd1234', JSON.stringify(r));
+  ok('the key is not kept on the page; shows saved (...1234)', r.empty && !r.inPage && /Key: saved \(\.\.\.1234\)/.test(r.ks) && !r.hint, JSON.stringify(r));
+
   // Turn off asks first
   await page.evaluate(() => PentaGrokbot.load());
   await page.waitForTimeout(150);
@@ -150,8 +173,8 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
   // Manager
   await page.evaluate(() => { window.__role = 'manager'; });
   await open();
-  r = await page.evaluate(() => ({ input: !!document.getElementById('admin-grokbot-url'), state: !!document.getElementById('admin-grokbot-state'), test: !!document.getElementById('admin-grokbot-test') }));
-  ok('managers see the status but cannot change it', r.state && !r.input && !r.test, JSON.stringify(r));
+  r = await page.evaluate(() => ({ input: !!document.getElementById('admin-grokbot-url'), key: !!document.getElementById('admin-grokbot-key'), state: !!document.getElementById('admin-grokbot-state'), test: !!document.getElementById('admin-grokbot-test') }));
+  ok('managers see the status but cannot change it', r.state && !r.input && !r.key && !r.test, JSON.stringify(r));
 
   // Remove
   await page.evaluate(() => { window.__role = 'owner'; });

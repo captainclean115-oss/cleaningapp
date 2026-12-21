@@ -8,6 +8,7 @@ MaidsCore. Set up in **Admin → Connections → Grokbot (MaidsCore)**
 ## How it is sent
 
 - `POST` to the address Grokbot gave, body is JSON, `Content-Type: application/json`.
+- If a key is saved in Admin → Grokbot, every message also carries `Authorization: Bearer <key>`. The key is kept in Supabase Vault and is never shown in the app (only its last 4 characters).
 - Answer with any 2xx when you have it. Anything else (or no answer within
   ~15 seconds) is tried again after 1, 5, 15 and 60 minutes, then marked
   **Failed** in Penta and an alert is raised.

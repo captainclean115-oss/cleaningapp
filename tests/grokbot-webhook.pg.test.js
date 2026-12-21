@@ -6,6 +6,7 @@
 //   * repeated changes settle into one message; back-and-forth sends nothing
 //   * sending, answers, retries, alert after 5 failures, one-at-a-time order
 //   * owner-only setup, codes never sent
+//   * 151: the Grokbot key (Vault, Authorization: Bearer, re-send after 401)
 // All data is made up. Skips if Postgres 16 isn't installed here.
 //
 // Run with: node tests/grokbot-webhook.pg.test.js
@@ -119,6 +120,10 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   ok('cron runs the sender every minute', q(`SELECT schedule || ' ' || command FROM cron.job WHERE jobname = 'grokbot-send';`).out === '* * * * * SELECT public.grokbot_send_due()');
   s = q(fs.readFileSync(path.join(ROOT, 'migrations/150_grokbot_webhook.sql'), 'utf8'));
   ok('migration can run twice', s.code === 0 && q(`SELECT count(*) FROM cron.job WHERE jobname='grokbot-send';`).out === '1', s.err);
+  s = q(fs.readFileSync(path.join(ROOT, 'migrations/151_grokbot_key.sql'), 'utf8'));
+  ok('migration 151 (Grokbot key) applies', s.code === 0, s.err);
+  s = q(fs.readFileSync(path.join(ROOT, 'migrations/151_grokbot_key.sql'), 'utf8'));
+  ok('migration 151 can run twice', s.code === 0, s.err);
 
   const JOB = q(`SELECT id FROM jobs LIMIT 1;`).out;
   const CLIENT = q(`SELECT id FROM clients LIMIT 1;`).out;
@@ -315,8 +320,42 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   asTom(`UPDATE jobs SET time = '16:00' WHERE id = '${JOB}';`);
   ok('turned off: nothing is queued', count() === c0);
   asTom(`SELECT set_grokbot_active('${BID}', true);`);
+
+  // ── Grokbot key (migration 151) ──
+  q(`UPDATE grokbot_outbox SET status = 'sent' WHERE status IN ('pending', 'retry', 'sending');`);
+  sent = json(`SELECT headers FROM net.sent ORDER BY id DESC LIMIT 1;`);
+  ok('without a key, no Authorization header is sent', sent && !('Authorization' in sent), JSON.stringify(sent));
+  // Grokbot turns a change away for want of a key
+  asTom(`UPDATE jobs SET time = '13:00' WHERE id = '${JOB}';`);
+  settle(); q(`SELECT grokbot_send_due();`);
+  const K = q(`SELECT id FROM grokbot_outbox WHERE status = 'sending';`).out;
+  q(`INSERT INTO net._http_response (id, status_code, content) SELECT request_id, 401, '{"message":"Missing Authorization header"}' FROM grokbot_outbox WHERE id = '${K}';`);
+  q(`SELECT grokbot_send_due();`);
+  ok('a 401 answer shows as a problem', /Grokbot answered 401/.test(q(`SELECT last_error FROM grokbot_hooks;`).out) && q(`SELECT response_status FROM grokbot_outbox WHERE id = '${K}';`).out === '401');
+  e = psql(who(MGR_AUTH) + `SELECT set_grokbot_key('${BID}', 'made-up-key-abcd1234');`);
+  ok('a manager cannot set the key', e.code !== 0);
+  e = asTom(`SELECT set_grokbot_key('${BID}', 'two words');`);
+  ok('a key with spaces is refused', e.code !== 0 && /does not look like a key/.test(e.err), e.err);
+  e = asTom(`SELECT set_grokbot_key('${BID}', 'Bearer made-up-key-abcd1234');`);
+  ok('owner saves the key (a pasted "Bearer " is dropped)', e.code === 0, e.err);
+  ok('the key is kept in the vault, only the last 4 shown',
+     q(`SELECT s.secret = 'made-up-key-abcd1234' AND h.key_hint = '...1234' FROM grokbot_hooks h JOIN vault.secrets s ON s.id = h.key_secret_id;`).out === 't');
+  ok('saving the key re-sends what was turned away', q(`SELECT status || ' ' || attempts || ' ' || (send_after <= now()) FROM grokbot_outbox WHERE id = '${K}';`).out === 'retry 0 true');
+  ok('and clears the problem', q(`SELECT consecutive_failures || ' ' || coalesce(last_error, '-') FROM grokbot_hooks;`).out === '0 -');
+  q(`SELECT grokbot_send_due();`);
+  sent = json(`SELECT headers FROM net.sent ORDER BY id DESC LIMIT 1;`);
+  ok('the key goes as Authorization: Bearer <key>', sent && sent.Authorization === 'Bearer made-up-key-abcd1234' && sent['Content-Type'] === 'application/json', JSON.stringify(sent));
+  st = json(who(MGR_AUTH) + `SELECT get_grokbot_status('${BID}');`);
+  ok('status says a key is saved, never the key', st && st.has_key === true && st.key_hint === '...1234' && !JSON.stringify(st).includes('abcd1234'), JSON.stringify(st).slice(0, 200));
+  e = asTom(`SELECT set_grokbot_key('${BID}', 'made-up-key-wxyz5678');`);
+  ok('a new key replaces the old one', e.code === 0 && q(`SELECT count(*) FROM vault.secrets WHERE name LIKE 'grokbot_key_%';`).out === '1' && q(`SELECT key_hint FROM grokbot_hooks;`).out === '...5678');
+  q(`UPDATE grokbot_outbox SET status = 'sent' WHERE status IN ('pending', 'retry', 'sending');`);
+
   asTom(`SELECT remove_grokbot_webhook('${BID}');`);
   ok('remove deletes the address from the vault', q(`SELECT count(*) FROM vault.secrets WHERE name LIKE 'grokbot_url_%';`).out === '0' && q(`SELECT count(*) FROM grokbot_hooks;`).out === '0');
+  ok('remove deletes the key too', q(`SELECT count(*) FROM vault.secrets;`).out === '0');
+  e = asTom(`SELECT set_grokbot_key('${BID}', 'made-up-key-abcd1234');`);
+  ok('no key without an address', e.code !== 0 && /address first/.test(e.err));
 } catch (err) {
   bad++; console.error(err);
 } finally {
