@@ -63,11 +63,15 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
   ok('the permissions sheet opens', r.exists, JSON.stringify(r));
   ok('it sits above the staff screen it is opened from', r.onTop && r.z > r.staffZ, JSON.stringify(r));
 
+  r = await page.evaluate(() => { var s = document.getElementById('mgr-perms-modal').innerText; return { apps: /Apps on her home screen/i.test(s), quote: !!document.querySelector('#mgr-perms-modal [data-perm-key="quote_icon"]'), msgs: !!document.querySelector('#mgr-perms-modal [data-perm-key="inbox_icon"]') }; });
+  ok('there is an Apps section with a switch per app (Quote, Messages)', r.apps && r.quote && r.msgs, JSON.stringify(r));
   await page.click('[data-preset-key="office_manager"]');
+  await page.click('#mgr-perms-modal [data-perm-key="quote_icon"]');
   await page.click('#mgr-perms-save-btn');
   await page.waitForTimeout(300);
   r = await page.evaluate(() => ({ u: window.__updates[0], msg: (document.getElementById('mgr-perms-save-msg') || {}).textContent || '' }));
   ok('a preset can be tapped and saved', r.u && r.u.manager_permissions && r.u.manager_permissions.see_job_price === false && r.u.manager_permissions.do_add_job === true, JSON.stringify(r));
+  ok('switching an app off saves it off (Quote)', r.u && r.u.manager_permissions.quote_icon === false && r.u.manager_permissions.inbox_icon === true, JSON.stringify(r.u && r.u.manager_permissions));
   await page.waitForTimeout(900);
   ok('the sheet closes after saving, back to the staff screen', await page.evaluate(() => !document.getElementById('mgr-perms-modal') && getComputedStyle(document.getElementById('staff-modal')).display !== 'none'));
   ok('no page errors or alerts', errors.length === 0, errors.join(' | '));

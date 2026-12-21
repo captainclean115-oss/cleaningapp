@@ -27751,6 +27751,8 @@ function renderDock() {
 function _renderDockBtn(appId) {
   var app = HOME_APPS.find(function(a){ return a.id === appId; });
   if (!app || !(typeof _pentaPlanAllowsApp !== 'function' || _pentaPlanAllowsApp(appId))) return '';
+  // mp03: an app the owner switched off for this manager is not in her dock either.
+  if (app.permKey && typeof _pentaCan === 'function' && !_pentaCan(app.permKey)) return '';
   var inner, bg;
   if (appId === 'cal') {
     // iOS-Calendar face: white tile with red month abbr + bold black day number
@@ -54829,7 +54831,8 @@ function pentaExitManagerPreview() {
   try { if (typeof renderHomeScreen === 'function') renderHomeScreen(); } catch (e) {}
   try { if (typeof applyPermissions === 'function') applyPermissions(); } catch (e) {}
   try { if (typeof _pentaSyncTeamAssignmentsButtons === 'function') _pentaSyncTeamAssignmentsButtons(); } catch (e) {}
-  try { if (typeof openStaffSheet === 'function') openStaffSheet(); } catch (e) {}
+  // mp03: back to the home screen (not the Staff list).
+  try { if (typeof closeStaffSheet === 'function') closeStaffSheet(); } catch (e) {}
 }
 
 // Stage 2: the "Manager Permissions" panel. Presets apply instantly to
@@ -54884,6 +54887,19 @@ async function _openManagerPermissionsModalInner(emp) {
     ['do_edit_hours', 'Edit hours'],
     ['do_invite_promote', 'Invite / promote people']
   ];
+  // mp03: one switch per home-screen app on this business's plan.
+  var APP_ITEMS = [];
+  try {
+    var _seenKeys = {};
+    (typeof HOME_APPS !== 'undefined' ? HOME_APPS : []).forEach(function (a) {
+      if (!a || !a.permKey || a.soon) return;
+      if (typeof _pentaPlanAllowsApp === 'function' && !_pentaPlanAllowsApp(a.id)) return;
+      if (_seenKeys[a.permKey]) { _seenKeys[a.permKey][1] += ' + ' + a.label; return; }
+      var item = [a.permKey, a.label];
+      _seenKeys[a.permKey] = item;
+      APP_ITEMS.push(item);
+    });
+  } catch (e) { APP_ITEMS = []; }
 
   function toggleRow(key, label) {
     var checked = perms[key] !== false;
@@ -54927,6 +54943,9 @@ async function _openManagerPermissionsModalInner(emp) {
     + SEE_ITEMS.map(function (x) { return toggleRow(x[0], x[1]); }).join('')
     + '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin:18px 0 8px">Do</div>'
     + DO_ITEMS.map(function (x) { return toggleRow(x[0], x[1]); }).join('')
+    + (APP_ITEMS.length ? '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin:18px 0 8px">Apps on her home screen</div>'
+       + '<div style="font-size:12px;color:var(--muted);margin-bottom:4px">Turn an app off and it disappears from her home screen. Admin and Log out always stay.</div>'
+       + APP_ITEMS.map(function (x) { return toggleRow(x[0], x[1]); }).join('') : '')
     + '<div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--accent);margin:18px 0 8px">Which teams can she see</div>'
     + '<div style="font-size:12px;color:var(--muted);margin-bottom:8px">All teams are visible unless you uncheck any below.</div>'
     + teamsHtml
