@@ -20003,10 +20003,10 @@ function renderCal() {
     var _keepStripScroll = (window._calLastRenderedDay === dateKey(calDate) && _prevStripEl && _prevStripEl.offsetParent !== null && _prevStripEl.scrollLeft > 0) ? _prevStripEl.scrollLeft : null;
     window._calLastRenderedDay = dateKey(calDate);
     document.getElementById('cal-body').innerHTML = stripHtml + bodyHtml;
-    // yr02: big year revenue lives under the Schedule Map, bottom of the page.
+    // yr02: big year revenue lives under the Schedule Map, bottom of the page. mp04: needs the revenue-total switch too.
     var _yrSlot = document.getElementById('cal-year-rev-slot');
     var _yrAllIn = !(window.PentaJobs && window.PentaJobs.isReady) || window.PentaJobs.isReady();  // yr03
-    if (_yrSlot) _yrSlot.innerHTML = ((typeof _pentaCan !== 'function') || _pentaCan('see_day_revenue')) ? (_yrAllIn ? _yearRevenueHtml(_revIdx, calDate.getFullYear()) : _yearRevenueLoadingHtml(calDate.getFullYear())) : '';
+    if (_yrSlot) _yrSlot.innerHTML = ((typeof _pentaCan !== 'function') || (_pentaCan('see_revenue_total') && _pentaCan('see_day_revenue'))) ? (_yrAllIn ? _yearRevenueHtml(_revIdx, calDate.getFullYear()) : _yearRevenueLoadingHtml(calDate.getFullYear())) : '';
     if (_keepTlScroll !== null) { var _newTl = document.getElementById('tl-main-scroll'); if (_newTl) _newTl.scrollLeft = _keepTlScroll; }
     if (_keepStripScroll !== null) { var _newStrip = document.getElementById('cal-week-strip'); if (_newStrip) _newStrip.scrollLeft = _keepStripScroll; }
     // Live GPS overlay (faded finished houses + team cars). Today only, display only.
@@ -54863,7 +54863,7 @@ async function _openManagerPermissionsModalInner(emp) {
 
   var SEE_ITEMS = [
     ['see_schedule', 'See the schedule tab'],
-    ['see_revenue_total', 'See revenue total (top of schedule)'],
+    ['see_revenue_total', 'See revenue totals (top and bottom of schedule)'],
     ['see_day_revenue', 'See revenue under each day'],
     ['see_team_revenue', 'See revenue under each team'],
     ['see_job_price', 'See client price on job cards'],
