@@ -2118,6 +2118,7 @@ body.home-dragging, body.home-dragging * {
   padding: 4px 10px 120px;
   max-width: 480px; margin: 0 auto;
 }
+.penta-plan-off { display: none !important; }
 .home-app {
   background: none; border: none; padding: 0;
   display: flex; flex-direction: column; align-items: center; gap: 7px;
@@ -8844,6 +8845,116 @@ async function _sendSMS(phoneE164, body, opts) {
   return { ok: true, kind: 'rc', msg_id: res.data && res.data.msg_id };
 }
 
+// ─── PentaGrokbot (gb01) — Admin -> Connections -> Grokbot ───────────
+// Reads/writes only through the migration 150 RPCs. The address goes from
+// the input straight into set_grokbot_webhook (Vault); only a hint comes back.
+window.PentaGrokbot = (function() {
+  function _sb() { return window.supabaseClient || (window.PentaAuth && window.PentaAuth.client) || null; }
+  function _bid() { return (window.PentaTenant && window.PentaTenant.current && window.PentaTenant.current()) || null; }
+  function _esc(s) { return String(s == null ? '' : s).replace(/[<>&"']/g, function(ch){ return ({'<':'&lt;','>':'&gt;','&':'&amp;','"':'&quot;',"'":'&#39;'})[ch]; }); }
+  function _toast(m, k) { try { if (typeof _toastSimple === 'function') _toastSimple(m, k || 'info'); else alert(m); } catch (e) {} }
+  function _isOwner() { try { return (typeof getCurrentAppRole === 'function') && getCurrentAppRole() === 'owner'; } catch (e) { return false; } }
+  function _errMsg(e) { return (e && (e.message || e.error_description || e.error)) || String(e); }
+  function _when(t) { try { return new Date(t).toLocaleString('en-US', { timeZone: 'America/New_York', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }); } catch (e) { return ''; } }
+  var PILL = { pending: ['Waiting', '#fde68a'], sending: ['Sending', '#bfdbfe'], retry: ['Trying again', '#fdba74'],
+               sent: ['Sent', '#86efac'], failed: ['Failed', '#fca5a5'], skipped: ['Not needed', 'rgba(255,255,255,0.5)'] };
+  var BTN = 'background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.16);color:#fff;font-family:\'DM Sans\',sans-serif;font-size:13px;font-weight:700;padding:9px 12px;border-radius:10px;cursor:pointer;min-height:40px';
+  var BTN_PRI = 'background:rgba(108,143,255,0.18);border:1px solid rgba(108,143,255,0.45);color:#cbd6ff;font-family:\'DM Sans\',sans-serif;font-size:13px;font-weight:700;padding:9px 12px;border-radius:10px;cursor:pointer;min-height:40px';
+
+  async function load() {
+    var box = document.getElementById('admin-grokbot-body'); if (!box) return;
+    if (window.PentaPlan && !PentaPlan.allows('maids')) { box.innerHTML = ''; return; }
+    var sb = _sb(), bid = _bid(); if (!sb || !bid) return;
+    box.textContent = 'Loading…';
+    var r = await sb.rpc('get_grokbot_status', { p_business_id: bid });
+    if (r.error) { box.textContent = 'Could not load: ' + _errMsg(r.error); return; }
+    var s = r.data || {}, owner = _isOwner(), h = '';
+    if (!s.configured) {
+      h += '<div id="admin-grokbot-state" style="margin-bottom:8px">Not set up yet.</div>';
+    } else {
+      var state = !s.active ? ['Off — nothing is being sent', '#fde68a']
+        : s.consecutive_failures > 0 ? ['Problem: ' + (s.last_error || 'Grokbot is not answering'), '#fca5a5']
+        : ['On' + (s.last_ok_at ? ' — last sent ' + _when(s.last_ok_at) : ''), '#86efac'];
+      h += '<div id="admin-grokbot-state" style="margin-bottom:6px;color:' + state[1] + ';font-weight:700">' + _esc(state[0]) + '</div>'
+        + '<div style="margin-bottom:8px">Address: ' + _esc(s.url_hint || '') + '</div>'
+        + (s.failed ? '<div style="margin-bottom:8px;color:#fca5a5">' + _esc(s.failed) + ' change' + (s.failed === 1 ? '' : 's') + ' did not reach Grokbot. Make them in MaidsCore by hand, or tap Retry below.</div>' : '');
+    }
+    if (owner) {
+      h += '<label for="admin-grokbot-url" style="display:block;margin:6px 0 4px">' + (s.configured ? 'New Grokbot address' : 'Grokbot address') + '</label>'
+        + '<input id="admin-grokbot-url" type="url" inputmode="url" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="https://…" style="width:100%;box-sizing:border-box;background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.16);color:#fff;font-size:14px;padding:10px;border-radius:8px">'
+        + '<div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:8px">'
+        + '<button id="admin-grokbot-save" style="' + BTN_PRI + '" onclick="PentaGrokbot.save()">Save address</button>'
+        + (s.configured ? '<button id="admin-grokbot-test" style="' + BTN + '" onclick="PentaGrokbot.test()">Send test</button>'
+            + '<button id="admin-grokbot-toggle" style="' + BTN + '" onclick="PentaGrokbot.toggle(' + (s.active ? 'false' : 'true') + ')">' + (s.active ? 'Turn off' : 'Turn on') + '</button>'
+            + '<button id="admin-grokbot-remove" style="' + BTN + '" onclick="PentaGrokbot.remove()">Remove</button>' : '')
+        + '</div>';
+    } else if (!s.configured) {
+      h += '<div>Only the owner can set this up.</div>';
+    }
+    var rec = s.recent || [];
+    if (rec.length) {
+      h += '<div style="margin:12px 0 6px;font-weight:700;color:#fff">Recent changes</div><div id="admin-grokbot-recent">';
+      rec.slice(0, 15).forEach(function(x) {
+        var p = PILL[x.status] || [x.status, '#fff'];
+        h += '<div class="gb-row" data-status="' + _esc(x.status) + '" style="padding:8px 0;border-top:1px solid rgba(255,255,255,0.08)">'
+          + '<div style="display:flex;justify-content:space-between;gap:8px"><span style="color:' + p[1] + ';font-weight:700">' + _esc(p[0]) + '</span>'
+          + '<span style="color:rgba(255,255,255,0.5)">' + _esc(_when(x.sent_at || x.last_at)) + '</span></div>'
+          + '<div style="margin-top:3px;line-height:1.4">' + _esc(x.summary || (x.kind === 'day' ? 'Teams for the day' : 'A change')) + '</div>'
+          + (x.status === 'failed' || x.status === 'retry' ? '<div style="margin-top:3px;color:#fca5a5">' + _esc(x.last_error || '') + '</div>' : '')
+          + (x.status === 'failed' ? '<button style="' + BTN + ';margin-top:6px" onclick="PentaGrokbot.retry(\'' + _esc(x.id) + '\')">Retry</button>' : '')
+          + '</div>';
+      });
+      h += '</div>';
+    }
+    box.innerHTML = h;
+  }
+  async function save() {
+    var sb = _sb(), bid = _bid(); if (!sb || !bid) return;
+    var inp = document.getElementById('admin-grokbot-url'), btn = document.getElementById('admin-grokbot-save');
+    var url = ((inp && inp.value) || '').trim();
+    if (!/^https:\/\//i.test(url)) { _toast('Paste the address Grokbot gave you. It starts with https://', 'error'); return; }
+    if (btn) btn.disabled = true;
+    var r = await sb.rpc('set_grokbot_webhook', { p_business_id: bid, p_url: url });
+    if (inp) inp.value = '';
+    url = '';
+    if (btn) btn.disabled = false;
+    if (r.error) { _toast('Not saved: ' + _errMsg(r.error), 'error'); return; }
+    _toast('Saved. Tap "Send test" to check Grokbot gets it.', 'success');
+    load();
+  }
+  async function test() {
+    var sb = _sb(), bid = _bid(); if (!sb || !bid) return;
+    var r = await sb.rpc('send_grokbot_test', { p_business_id: bid });
+    if (r.error) { _toast('Not sent: ' + _errMsg(r.error), 'error'); return; }
+    _toast('Test sent. It goes out within a minute — check Grokbot.', 'success');
+    setTimeout(load, 1500);
+  }
+  async function toggle(on) {
+    var sb = _sb(), bid = _bid(); if (!sb || !bid) return;
+    if (!on && !window.confirm('Turn off? Changes you make while it is off are NOT sent to Grokbot later.')) return;
+    var r = await sb.rpc('set_grokbot_active', { p_business_id: bid, p_active: !!on });
+    if (r.error) { _toast('Not changed: ' + _errMsg(r.error), 'error'); return; }
+    _toast(on ? 'Grokbot is on.' : 'Grokbot is off.', 'success');
+    load();
+  }
+  async function remove() {
+    var sb = _sb(), bid = _bid(); if (!sb || !bid) return;
+    if (!window.confirm('Remove the Grokbot address? Nothing more will be sent until you add it again.')) return;
+    var r = await sb.rpc('remove_grokbot_webhook', { p_business_id: bid });
+    if (r.error) { _toast('Not removed: ' + _errMsg(r.error), 'error'); return; }
+    _toast('Removed.', 'success');
+    load();
+  }
+  async function retry(id) {
+    var sb = _sb(), bid = _bid(); if (!sb || !bid) return;
+    var r = await sb.rpc('retry_grokbot_send', { p_business_id: bid, p_id: id });
+    if (r.error) { _toast('Could not retry: ' + _errMsg(r.error), 'error'); return; }
+    _toast('Trying again within a minute.', 'success');
+    load();
+  }
+  return { load: load, save: save, test: test, toggle: toggle, remove: remove, retry: retry };
+})();
+
 // ─── PentaAgentsPanel (ag01) — Admin -> Claire's agents ──────────────
 // Reads/writes only through the mig 138/140 RPCs and RLS-scoped selects;
 // customer texts still leave through _sendSMS (STOP list + send-sms checks).
@@ -8899,6 +9010,8 @@ window.PentaAgentsPanel = (function() {
     refreshBadge();
   }
   function show(tab) {
+    if (tab === 'maidscore' && window.PentaPlan && !PentaPlan.allows('maids')) tab = 'waiting';
+    try { if (window.PentaPlan) PentaPlan.apply(); } catch (e) {}
     _tab = tab;
     var tabs = document.querySelectorAll('#agents-view .ag-tab');
     for (var i = 0; i < tabs.length; i++) tabs[i].classList.toggle('active', tabs[i].getAttribute('data-tab') === tab);
@@ -9063,7 +9176,9 @@ window.PentaAgentsPanel = (function() {
       + '<b>Ask me first</b>: it waits in Waiting for you. <b>On its own</b>: it just does it. Texts and emails to customers always ask you first.'
       + (owner ? '' : '<br><br>Only the owner can change these.') + '</div></div>';
     order.forEach(function(ag) {
-      var rows = (by[ag] || []).sort(function(a, b) { return a.capability < b.capability ? -1 : 1; });
+      var rows = (by[ag] || []).filter(function(x) {
+        return !(/^maidscore/.test(x.capability) && window.PentaPlan && !PentaPlan.allows('maids'));
+      }).sort(function(a, b) { return a.capability < b.capability ? -1 : 1; });
       if (!rows.length) return;
       html += '<div class="ag-card"><div class="ag-h">' + _esc(AGENT_NAMES[ag] || ag) + '</div>';
       rows.forEach(function(x) {
@@ -9154,6 +9269,9 @@ window.PentaAgentsPanel = (function() {
       if (s.blocked_until_reset) {
         h += '<div class="ag-sub" style="margin-top:8px">The agent tried once, it failed, and it stopped so MaidsCore won\'t lock the account. Fix the login in MaidsCore, then tap below (or save a new password).</div>'
           + (owner ? '<div class="ag-row"><button class="ag-btn primary" onclick="PentaAgentsPanel.mcClearBlock()">I fixed it — try again</button></div>' : '');
+      } else if (owner) {
+        h += '<div class="ag-row"><button class="ag-btn" id="ag-mc-test" onclick="PentaAgentsPanel.mcTest()">Test the login</button></div>'
+          + '<div class="ag-sub" id="ag-mc-test-out"></div>';
       }
     }
     h += '</div>';
@@ -9180,6 +9298,37 @@ window.PentaAgentsPanel = (function() {
     if (r.error) { _toast('Not saved: ' + _errMsg(r.error), 'error'); return; }
     _toast('MaidsCore login saved.', 'success');
     loadMaidsCore();
+  }
+  var MC_TEST_MSG = {
+    no_cloud_browser: 'The cloud browser is not set up yet. The Browserbase keys need to be saved in Supabase first.',
+    not_configured: 'Save your MaidsCore login first.',
+    blocked_after_failure: 'Stopped after a failed login. Fix it in MaidsCore, then tap "I fixed it".',
+    login_failed: 'MaidsCore did not accept the login. Check the user name and password in MaidsCore. Nothing will try again until you fix it.',
+    cloud_browser_error: 'The cloud browser had a problem. Your one try was not used. Try again in a minute.',
+    not_maids_plan: 'MaidsCore is only on the Penta for Maids plan.'
+  };
+  async function mcTest() {
+    var sb = _sb(); if (!sb) return;
+    if (!window.confirm('This logs in to MaidsCore one time. If the password is wrong, the agents stop trying until you fix it. Go ahead?')) return;
+    var btn = _el('ag-mc-test'), out = _el('ag-mc-test-out');
+    if (btn) btn.disabled = true;
+    if (out) out.textContent = 'Logging in… this can take up to a minute.';
+    var msg, good = false;
+    try {
+      var res = await sb.functions.invoke('penta-agents', { body: { op: 'maidscore_test_login' } });
+      if (res.error) throw res.error;
+      var d = res.data || {};
+      if (d.error) throw new Error(d.error);
+      good = !!d.ok;
+      msg = d.ok ? 'It worked. Logged in to MaidsCore' + (d.page_title ? ' and landed on "' + d.page_title + '"' : '') + '.'
+                 : (MC_TEST_MSG[d.reason] || ('It did not work (' + (d.reason || 'unknown') + ').'));
+    } catch (e) {
+      msg = 'Could not run the test: ' + _errMsg(e) + '. Your one try was not used.';
+    }
+    if (btn) btn.disabled = false;
+    _toast(msg, good ? 'success' : 'error');
+    if (!good && /did not accept/.test(msg)) { loadMaidsCore(); return; }
+    if (out) out.textContent = msg;
   }
   async function mcClearBlock() {
     var sb = _sb(), bid = _bid(); if (!sb || !bid) return;
@@ -9234,7 +9383,7 @@ window.PentaAgentsPanel = (function() {
     loadWaiting: loadWaiting, sendText: sendText, approve: approve, reject: reject, ackAlert: ackAlert,
     day: day, loadActivity: loadActivity, loadModes: loadModes, setMode: setMode,
     loadStop: loadStop, stopAdd: stopAdd, stopRemove: stopRemove,
-    loadMaidsCore: loadMaidsCore, mcSave: mcSave, mcClearBlock: mcClearBlock,
+    loadMaidsCore: loadMaidsCore, mcSave: mcSave, mcClearBlock: mcClearBlock, mcTest: mcTest,
     ask: ask, newChat: newChat };
 })();
 
@@ -18263,7 +18412,7 @@ window.addEventListener('DOMContentLoaded', function() {
         // v11.0.5 (Issue B-6): also pull legal_name for handbook /
         // applicant-consent surfaces that need to identify the actual
         // legal entity, not just the display name.
-        sbBoot.from('businesses').select('name, legal_name, timezone, pay_week_start_day').eq('id', dbBusinessId).maybeSingle()
+        sbBoot.from('businesses').select('name, legal_name, timezone, pay_week_start_day, plan').eq('id', dbBusinessId).maybeSingle()
           .then(function(bres){
             var nm = bres && bres.data && bres.data.name;
             var ln = bres && bres.data && bres.data.legal_name;
@@ -18293,6 +18442,9 @@ window.addEventListener('DOMContentLoaded', function() {
             if (pwsd && window.PentaTenant && window.PentaTenant._setPayWeekStartDay) {
               window.PentaTenant._setPayWeekStartDay(pwsd);
             }
+            // pl01: which plan this business is on (migration 149).
+            var plan = bres && bres.data && bres.data.plan;
+            if (plan && window.PentaPlan) window.PentaPlan._set(plan);
           }).catch(function(){});
       }
 
@@ -27062,6 +27214,86 @@ function _refreshSchedTileBadge() {
   });
 }
 
+// pl01: plans. One app, three plans; businesses.plan picks one.
+//   lite: the basics. standard: Penta. maids: Penta for Maids.
+// Home icons not listed for 'lite' are hidden on Lite; MAIDS_ONLY icons
+// only show on the Maids plan. Admin sections use data-plan="a,b".
+window.PentaPlan = (function() {
+  var ORDER = ['lite', 'standard', 'maids'];
+  var NAMES = { lite: 'Penta Lite', standard: 'Penta', maids: 'Penta for Maids' };
+  var LITE_APPS = ['cal', 'gps', 'messages', 'clients', 'staff', 'quote', 'payments', 'admin', 'logout'];
+  var MAIDS_ONLY_APPS = ['sync'];
+  function _valid(p) { return ORDER.indexOf(p) >= 0; }
+  function _ls(k) { try { return localStorage.getItem(k); } catch (e) { return null; } }
+  var _real = _ls('penta_plan');
+  if (!_valid(_real)) _real = 'standard';
+  function real() { return _real; }
+  function current() {
+    var pv = _ls('penta_plan_preview');
+    if (_valid(pv) && ORDER.indexOf(pv) < ORDER.indexOf(_real)) return pv;
+    return _real;
+  }
+  function name(p) { return NAMES[p || current()] || 'Penta'; }
+  function allowsApp(id) {
+    var p = current();
+    if (MAIDS_ONLY_APPS.indexOf(id) >= 0) return p === 'maids';
+    if (p === 'lite') return LITE_APPS.indexOf(id) >= 0;
+    return true;
+  }
+  function allows(list) {
+    if (!list) return true;
+    return String(list).split(',').map(function(s) { return s.trim(); }).indexOf(current()) >= 0;
+  }
+  function apply() {
+    var nodes = document.querySelectorAll('[data-plan]');
+    for (var i = 0; i < nodes.length; i++) {
+      nodes[i].classList.toggle('penta-plan-off', !allows(nodes[i].getAttribute('data-plan')));
+    }
+  }
+  function _changed() {
+    apply();
+    try { if (document.getElementById('home-pages-wrap') && typeof renderHomeScreen === 'function') renderHomeScreen(); } catch (e) {}
+    try { renderAdmin(); } catch (e) {}
+    try { window.dispatchEvent(new CustomEvent('penta:plan-changed', { detail: { plan: current() } })); } catch (e) {}
+  }
+  function _set(p) {
+    if (!_valid(p)) return;
+    try { localStorage.setItem('penta_plan', p); } catch (e) {}
+    if (p === _real) { apply(); return; }
+    _real = p;
+    _changed();
+  }
+  function setPreview(p) {
+    try {
+      if (_valid(p) && ORDER.indexOf(p) < ORDER.indexOf(_real)) localStorage.setItem('penta_plan_preview', p);
+      else localStorage.removeItem('penta_plan_preview');
+    } catch (e) {}
+    _changed();
+  }
+  function renderAdmin() {
+    var box = document.getElementById('admin-plan-body'); if (!box) return;
+    var cur = current(), isPreview = cur !== _real;
+    var owner = (typeof getCurrentAppRole === 'function') && getCurrentAppRole() === 'owner';
+    var html = '<div class="admin-row"><div class="admin-row-label">Your plan</div><b id="admin-plan-name">' + name(_real) + '</b></div>';
+    if (owner && ORDER.indexOf(_real) > 0) {
+      var opts = ORDER.slice(0, ORDER.indexOf(_real) + 1).map(function(p) {
+        return '<option value="' + p + '"' + (p === cur ? ' selected' : '') + '>' + NAMES[p] + (p === _real ? ' (yours)' : '') + '</option>';
+      }).join('');
+      html += '<div class="admin-row" style="gap:8px"><label class="admin-row-label" for="admin-plan-preview">See the app as</label>'
+        + '<select id="admin-plan-preview" onchange="PentaPlan.setPreview(this.value)" style="background:rgba(255,255,255,0.06);border:1px solid rgba(255,255,255,0.16);color:#fff;font-family:\'DM Sans\',sans-serif;font-size:13px;padding:8px 10px;border-radius:8px">' + opts + '</select></div>';
+    }
+    if (isPreview) {
+      html += '<div id="admin-plan-preview-note" style="padding:0 14px 12px;font-size:12px;color:#fde68a">Preview only, on this phone. Nothing is changed for your team. Set it back to ' + name(_real) + ' to see everything.</div>';
+    }
+    box.innerHTML = html;
+  }
+  return { real: real, current: current, name: name, allowsApp: allowsApp, allows: allows,
+           apply: apply, renderAdmin: renderAdmin, setPreview: setPreview, _set: _set };
+})();
+function _pentaPlanAllowsApp(id) {
+  try { return !window.PentaPlan || window.PentaPlan.allowsApp(id); } catch (e) { return true; }
+}
+
 var HOME_APPS = [
   // Dock-default views (also addressable from the home grid if Tom drags them there)
   { id: 'cal',      permKey: 'cal_icon', label: 'Schedule', grad: 'linear-gradient(135deg,#FF3B30,#FF6482)',
@@ -27341,7 +27573,7 @@ function _homeTrimTrailingEmptyPages() {
   // pages (page dots), as before.
   while (pages.length > 2 && isEmpty(pages[pages.length - 1])) pages.pop();
 }
-function _homeGetSlotApp(id) { return HOME_APPS.find(function(a){ return a.id === id; }); }
+function _homeGetSlotApp(id) { if (!(typeof _pentaPlanAllowsApp !== 'function' || _pentaPlanAllowsApp(id))) return undefined; return HOME_APPS.find(function(a){ return a.id === id; }); }
 function _homeFindSlot(query) {
   // Find a slot matching { type, id } across all pages. Returns { pageIdx, slotIdx, slot } or null.
   var pages = _homeGetPages();
@@ -27442,6 +27674,8 @@ function renderHomeScreen() {
     var n = Math.max(HOME_PAGE_CAPACITY, page.length), tiles = '';
     for (var si = 0; si < n; si++) {
       var slot = page[si];
+      // pl01: an icon the plan hides takes no cell (the next icon moves up).
+      if (slot && slot.type === 'app' && !(typeof _pentaPlanAllowsApp !== 'function' || _pentaPlanAllowsApp(slot.id))) continue;
       var html = slot ? _homeRenderSlot(slot, pi, si) : '';
       tiles += html || _homeEmptyCellHtml(pi, si);
     }
@@ -27493,7 +27727,7 @@ function renderDock() {
 }
 function _renderDockBtn(appId) {
   var app = HOME_APPS.find(function(a){ return a.id === appId; });
-  if (!app) return '';
+  if (!app || !(typeof _pentaPlanAllowsApp !== 'function' || _pentaPlanAllowsApp(appId))) return '';
   var inner, bg;
   if (appId === 'cal') {
     // iOS-Calendar face: white tile with red month abbr + bold black day number
@@ -53258,6 +53492,7 @@ async function openManagersPanel() {
       var checklist = '';
       HOME_APPS.forEach(function(a) {
         if (!a.permKey) return;
+        if (!(typeof _pentaPlanAllowsApp !== 'function' || _pentaPlanAllowsApp(a.id))) return;
         var enabled = (perms[a.permKey] !== false);
         checklist += '<label style="display:flex;align-items:center;justify-content:space-between;padding:8px 10px;background:var(--surface2);border-radius:8px;margin-bottom:6px;cursor:pointer">'
           + '<span style="font-size:13px">' + (a.label || a.id) + '</span>'
@@ -66575,6 +66810,8 @@ function openAdminScreen() {
   document.body.classList.add('overlay-open');
   renderAdminRows();
   try { applyPermissions(); } catch(e){}
+  try { PentaPlan.renderAdmin(); PentaPlan.apply(); } catch(e){}
+  try { PentaGrokbot.load(); } catch(e){}
   try { updateP3CStatus(); } catch(e){}
   try { updateP3DStatus(); } catch(e){}
   try { renderPhase3cDashboard(); } catch(e){}
@@ -70834,7 +71071,7 @@ function _p3dPage(dir) {
     <button class="ag-tab" data-tab="activity" onclick="PentaAgentsPanel.tab('activity')">Activity</button>
     <button class="ag-tab" data-tab="modes" onclick="PentaAgentsPanel.tab('modes')">Modes</button>
     <button class="ag-tab" data-tab="stop" onclick="PentaAgentsPanel.tab('stop')">STOP list</button>
-    <button class="ag-tab" data-tab="maidscore" onclick="PentaAgentsPanel.tab('maidscore')">MaidsCore</button>
+    <button class="ag-tab" data-tab="maidscore" data-plan="maids" onclick="PentaAgentsPanel.tab('maidscore')">MaidsCore</button>
   </div>
   <div class="ag-body">
     <div class="ag-pane" id="ag-pane-ask">
@@ -70862,7 +71099,7 @@ function _p3dPage(dir) {
       </div>
       <div id="ag-stop-list"></div>
     </div>
-    <div class="ag-pane" id="ag-pane-maidscore"><div id="ag-mc"></div></div>
+    <div class="ag-pane" id="ag-pane-maidscore" data-plan="maids"><div id="ag-mc"></div></div>
   </div>
 </div>
 
@@ -70876,6 +71113,9 @@ function _p3dPage(dir) {
     <div style="width:34px"></div>
   </div>
   <div class="admin-body">
+
+    <div class="admin-group">Plan</div>
+    <div class="admin-sec" id="admin-plan-sec"><div id="admin-plan-body"></div></div>
 
     <div class="admin-group">Pricing &amp; pay</div>
     <div class="admin-sec" id="admin-clean-pricing-sec">
@@ -71039,8 +71279,8 @@ function _p3dPage(dir) {
       <div style="margin-top:8px;text-align:center;font-size:11px;color:var(--muted)">Testing / demo tool · no sign-out required</div>
     </div>
 
-    <div class="admin-group">Claire's agents</div>
-    <div class="admin-sec" id="admin-agents-sec">
+    <div class="admin-group" data-plan="standard,maids">Claire's agents</div>
+    <div class="admin-sec" id="admin-agents-sec" data-plan="standard,maids">
       <div style="padding:12px 14px 4px;font-size:11px;font-weight:700;color:rgba(255,255,255,0.60);text-transform:uppercase;letter-spacing:0.08em">Agents</div>
       <div style="padding:0 14px 8px;font-size:12px;color:rgba(255,255,255,0.6);line-height:1.4">Ask Claire, approve what is waiting, see what the agents did, and set what each one may do.</div>
       <div class="admin-row" style="gap:8px">
@@ -71058,7 +71298,13 @@ function _p3dPage(dir) {
       <div id="admin-phone-status" style="padding:0 14px 12px;font-size:12px;color:rgba(255,255,255,0.6)"></div>
     </div>
 
-    <div class="admin-sec" id="admin-geotab-sec">
+    <div class="admin-sec" id="admin-grokbot-sec" data-plan="maids">
+      <div style="padding:12px 14px 8px;font-size:11px;font-weight:700;color:rgba(255,255,255,0.60);text-transform:uppercase;letter-spacing:0.08em">Grokbot (MaidsCore)</div>
+      <div style="padding:0 14px 8px;font-size:12px;color:rgba(255,255,255,0.55);line-height:1.4">Changes you make in Penta (moved or cancelled cleans, client info, prices, notes, new clients, the day's teams) are sent to Grokbot so it can make the same change in MaidsCore. Changes wait 2 minutes to settle (teams: 3 minutes) before they go.</div>
+      <div id="admin-grokbot-body" style="padding:0 14px 12px;font-size:12px;color:rgba(255,255,255,0.75)"></div>
+    </div>
+
+    <div class="admin-sec" id="admin-geotab-sec" data-plan="standard,maids">
       <div style="padding:12px 14px 8px;font-size:11px;font-weight:700;color:rgba(255,255,255,0.60);text-transform:uppercase;letter-spacing:0.08em">Fleet Tracking (Geotab)</div>
       <div class="admin-row" style="gap:8px">
         <button onclick="openGeotabIntegrationSettings()" style="flex:1;background:rgba(251,191,36,0.18);border:1px solid rgba(251,191,36,0.45);color:#fde68a;font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;padding:10px 12px;border-radius:10px;cursor:pointer">🚗 Configure Geotab integration</button>
@@ -71081,10 +71327,10 @@ function _p3dPage(dir) {
       </div>
     </details>
 
-    <details class="admin-fold">
+    <details class="admin-fold" data-plan="standard,maids">
       <summary><span><b>Data tools</b><small>Maids import, schedule projection, sqft check, GPS cutover, write queue</small></span><span class="admin-fold-caret">›</span></summary>
       <div class="admin-fold-body">
-    <div class="admin-sec" id="admin-maids-import-sec">
+    <div class="admin-sec" id="admin-maids-import-sec" data-plan="maids">
       <div style="padding:12px 14px 8px;font-size:11px;font-weight:700;color:rgba(255,255,255,0.60);text-transform:uppercase;letter-spacing:0.08em">Maids Import</div>
       <div class="admin-row" style="gap:8px">
         <button onclick="openMaidsImportModal()" style="flex:1;background:rgba(108,143,255,0.18);border:1px solid rgba(108,143,255,0.45);color:#cbd6ff;font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;padding:10px 12px;border-radius:10px;cursor:pointer">🗂️ Import from Maids</button>
