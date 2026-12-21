@@ -35,7 +35,7 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
     var l = document.getElementById('penta-login-screen'); if (l) l.style.display = 'none';
     window._pentaParseAuthToken = function() { return { user: { id: 'auth-owner', user_metadata: {} } }; };
     _pentaCachedRole = 'owner'; _pentaCachedRoleUserId = 'auth-owner';
-    window.__row = { id: 'u-mgr-1', role: 'manager', manager_permissions: { quote_icon: false, new_client_icon: false, see_job_price: false, do_add_job: false, teams_visible: ['B1'] } };
+    window.__row = { id: 'u-mgr-1', role: 'manager', manager_permissions: { quote_icon: false, inbox_icon: false, new_client_icon: false, see_job_price: false, do_add_job: false, teams_visible: ['B1'] } };
     function q() {
       var b = {
         select: function() { return b; }, eq: function() { return b; }, is: function() { return b; }, order: function() { return b; }, limit: function() { return b; },
@@ -53,7 +53,9 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
     var nc = document.querySelector('[data-permission="new_client_icon"]');
     return { role: getCurrentAppRole(), price: _pentaCan('see_job_price'), add: _pentaCan('do_add_job'), b3: _pentaCanSeeTeam('B3'), b1: _pentaCanSeeTeam('B1'),
              quoteHidden: !quote || getComputedStyle(quote).display === 'none', quoteExists: !!quote,
-             ncHidden: !!nc && nc.style.display === 'none', chip: !!document.getElementById('pentaMgrPreviewChip') };
+             ncHidden: !!nc && nc.style.display === 'none', chip: !!document.getElementById('pentaMgrPreviewChip'),
+             dockMsgs: !!document.querySelector('[data-dock-id="messages"]'), dockCal: !!document.querySelector('[data-dock-id="cal"]'),
+             staffSheet: (function(){ var e = document.getElementById('staff-sheet'); return !!e && getComputedStyle(e).display !== 'none'; })() };
   });
 
   let s = await state();
@@ -79,6 +81,7 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
   ok('her blocked items are blocked (price, add job)', s.price === false && s.add === false, JSON.stringify(s));
   ok('only her teams show', s.b1 === true && s.b3 === false, JSON.stringify(s));
   ok('apps she is not allowed are hidden (Quote, + New Client)', s.quoteHidden && s.ncHidden, JSON.stringify(s));
+  ok('an app switched off is gone from her dock too (Messages), others stay', !s.dockMsgs && s.dockCal, JSON.stringify(s));
   let chip = await page.evaluate(() => { var c = document.getElementById('pentaMgrPreviewChip'); return c && { t: c.innerText, z: Number(c.style.zIndex) }; });
   ok('PREVIEW bar names her and says changes are real', chip && /Made Up Manager/.test(chip.t) && /Changes you make are real/.test(chip.t) && chip.z > 9000, JSON.stringify(chip));
   ok('owner-only checks see a manager too', await page.evaluate(() => _pentaIsOwnerOrAdmin() === false));
@@ -87,6 +90,7 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
   await page.waitForTimeout(300);
   s = await state();
   ok('Exit puts everything back', s.role === 'owner' && s.price && s.add && s.b3 && !s.quoteHidden && !s.ncHidden && !s.chip, JSON.stringify(s));
+  ok('Exit lands on the home screen (dock back, not the Staff list)', s.dockMsgs && !s.staffSheet, JSON.stringify(s));
 
   // Not a manager: no preview.
   await page.evaluate(async () => {
