@@ -17286,28 +17286,36 @@ function buildSchedule(c) {
       if (!isNaN(nd)) nextDateObj = nd;
     }
   }
+  // Calendar days survive DST. Seek directly to the cycle after the override
+  // so a long-standing anchor does not consume the eight displayed slots.
+  if (nextDateObj && d <= nextDateObj) {
+    const elapsed = Math.round((nextDateObj - d) / 86400000);
+    d.setDate(d.getDate() + (Math.floor(elapsed / intervalDays) + 1) * intervalDays);
+  }
+  // An early visit also consumes its nearest cycle.
+  if (nextDateObj && Math.round((d - nextDateObj) / 86400000) * 2 < intervalDays) {
+    d.setDate(d.getDate() + intervalDays);
+  }
   const results = [];
-  for (let i = 0; i < 8; i++) {
-    if (!hasOverride || !nextDateObj || d > nextDateObj) {
-      const diff = Math.round((d - today) / 86400000);
-      let rel;
-      if (diff < 0) rel = `${Math.abs(diff)}d ago`;
-      else if (diff === 0) rel = 'Today';
-      else if (diff === 1) rel = 'Tomorrow';
-      else if (diff < 7) rel = `in ${diff}d`;
-      else if (diff < 14) rel = `next week`;
-      else rel = `in ${Math.round(diff/7)}wk`;
-      const mm = String(d.getMonth()+1).padStart(2,'0');
-      const dd = String(d.getDate()).padStart(2,'0');
-      const yyyy = d.getFullYear();
-      results.push({
-        label: `${days[d.getDay()]} ${months[d.getMonth()]} ${d.getDate()}`,
-        date: `${mm}/${dd}/${yyyy}`,
-        rel,
-        diff
-      });
-    }
-    d = new Date(d.getTime() + intervalDays * 86400000);
+  for (let i = 0; i < (nextDateObj ? 7 : 8); i++) {
+    const diff = Math.round((d - today) / 86400000);
+    let rel;
+    if (diff < 0) rel = `${Math.abs(diff)}d ago`;
+    else if (diff === 0) rel = 'Today';
+    else if (diff === 1) rel = 'Tomorrow';
+    else if (diff < 7) rel = `in ${diff}d`;
+    else if (diff < 14) rel = `next week`;
+    else rel = `in ${Math.round(diff/7)}wk`;
+    const mm = String(d.getMonth()+1).padStart(2,'0');
+    const dd = String(d.getDate()).padStart(2,'0');
+    const yyyy = d.getFullYear();
+    results.push({
+      label: `${days[d.getDay()]} ${months[d.getMonth()]} ${d.getDate()}`,
+      date: `${mm}/${dd}/${yyyy}`,
+      rel,
+      diff
+    });
+    d.setDate(d.getDate() + intervalDays);
   }
   if (hasOverride && nextDateObj) {
     const nDiff = Math.round((nextDateObj - today) / 86400000);
@@ -35805,6 +35813,9 @@ function _pentaDatesMatchFrequency(client, dateStr) {
   if (client.anchor && client.anchor !== client.next) {
     var shifted = _pentaMdyToLocalDate(client.next);
     if (shifted && shifted.getTime() === target.getTime()) return true;
+    // A one-off replaces only the nearest scheduled visit. An exact
+    // midpoint is ambiguous, so leave it visible for manual review.
+    if (shifted && Math.abs(Math.round((shifted - target) / 86400000)) * 2 < intervalDays) return false;
   }
 
   var diffDays = Math.round((target.getTime() - base.getTime()) / 86400000);
@@ -35970,8 +35981,30 @@ function validateScheduleHardRules(proposal, config) {
       }
     });
 
-    day.jobs.forEach(function (job) {
-      if (job.cancelled) return;
+    var busyUntil = Object.create(null);
+    var seenVisits = new Set();
+    var cancellations = new Set();
+    day.jobs.slice().sort(function (a, b) {
+      return jobStartMins(a) - jobStartMins(b);
+    }).forEach(function (job) {
+      if (job.cancelled) { cancellations.add(job.clientId); return; }
+      var start = jobStartMins(job);
+      if (job.team && start != null) {
+        if (start < busyUntil[job.team]) {
+          addViolation({ ruleId: 'hard_overlap', ruleName: 'Overlapping jobs', severity: 'hard',
+            date: dateStr, teamId: job.team, clientId: job.clientId,
+            description: 'Team ' + job.team + ' has overlapping jobs on ' + dateStr + '.',
+            suggestedFix: { action: 'review_manually', jobId: job.id } });
+        }
+        busyUntil[job.team] = Math.max(busyUntil[job.team] || 0, start + getJobDurationMins(job));
+      }
+      if (job.clientId && seenVisits.has(job.clientId)) {
+        addViolation({ ruleId: 'hard_duplicate', ruleName: 'Multiple visits for one client', severity: 'hard',
+          date: dateStr, teamId: job.team, clientId: job.clientId,
+          description: 'Verify multiple active visits for this client on ' + dateStr + '.',
+          suggestedFix: { action: 'review_manually', jobId: job.id } });
+      }
+      seenVisits.add(job.clientId);
       var client = proposal.clientsById[job.clientId];
       if (!client) return;
 
@@ -35985,14 +36018,18 @@ function validateScheduleHardRules(proposal, config) {
 
       if (client.pref_time_is_hard && client.pref_time && client.pref_time !== 'anytime') {
         var startMins = jobStartMins(job);
-        if (startMins != null && !_pentaSchedTimeWithinWindow(startMins, client.pref_time)) {
-          addViolation({ ruleId: 'hard_7_time_window', ruleName: 'Hard time-constraint clients within window', severity: 'hard', date: dateStr, clientId: client.id, teamId: job.team, description: (client.fn || '') + ' ' + (client.ln || '') + ' has a HARD time window but is scheduled outside it on ' + dateStr + '.', suggestedFix: { action: 'reschedule_job', date: dateStr, jobId: job.id } });
+        if (startMins == null || !_pentaSchedTimeWithinWindow(startMins, client.pref_time)) {
+          addViolation({ ruleId: 'hard_7_time_window', ruleName: 'Hard time-constraint clients within window', severity: 'hard', date: dateStr, clientId: client.id, teamId: job.team, description: (client.fn || '') + ' ' + (client.ln || '') + ' has a HARD time window but no confirmed start within it on ' + dateStr + '.', suggestedFix: { action: 'reschedule_job', date: dateStr, jobId: job.id } });
         }
       }
 
-      if (client.pref_team_is_hard && client.pref_team_id && job.team) {
+      if (client.pref_team_is_hard) {
         var prefTeamObj = (typeof PentaTeams !== 'undefined' && PentaTeams.getById) ? PentaTeams.getById(client.pref_team_id) : null;
-        if (prefTeamObj && job.team !== prefTeamObj.name) {
+        if (!prefTeamObj || !prefTeamObj.name) {
+          addViolation({ ruleId: 'hard_8_team_preference', ruleName: 'Unresolved required team', severity: 'hard',
+            date: dateStr, clientId: client.id, description: 'Verify the required team before assigning this visit.',
+            suggestedFix: { action: 'review_manually', jobId: job.id } });
+        } else if (job.team !== prefTeamObj.name) {
           addViolation({ ruleId: 'hard_8_team_preference', ruleName: 'Hard team-preference clients with preferred team', severity: 'hard', date: dateStr, clientId: client.id, teamId: job.team, description: (client.fn || '') + ' ' + (client.ln || '') + ' has a HARD team preference (' + prefTeamObj.name + ') but is on ' + job.team + ' on ' + dateStr + '.', suggestedFix: { action: 'move_client_team', date: dateStr, clientId: client.id, team: prefTeamObj.name } });
         }
       }
@@ -36002,9 +36039,9 @@ function validateScheduleHardRules(proposal, config) {
       PentaClients.listSync().forEach(function (client) {
         if (client.status === 'paused' || client.status === 'inactive') return;
         var shouldHaveJob = _pentaDatesMatchFrequency(client, dateStr);
-        var hasJob = day.jobs.some(function (j) { return j.clientId === client.id && !j.cancelled; });
-        if (shouldHaveJob && !hasJob) {
-          addViolation({ ruleId: 'hard_9_frequency', ruleName: 'Frequency respected exactly', severity: 'hard', date: dateStr, clientId: client.id, description: (client.fn || '') + ' ' + (client.ln || '') + ' should have a clean on ' + dateStr + ' per her frequency, but none is scheduled.', suggestedFix: { action: 'create_job', date: dateStr, clientId: client.id } });
+        var hasJob = seenVisits.has(client.id);
+        if (shouldHaveJob && !hasJob && !cancellations.has(client.id)) {
+          addViolation({ ruleId: 'hard_9_frequency', ruleName: 'Frequency respected exactly', severity: 'hard', date: dateStr, clientId: client.id, description: (client.fn || '') + ' ' + (client.ln || '') + ' should have a clean on ' + dateStr + ' per her frequency, but none is scheduled.', suggestedFix: { action: 'review_manually', date: dateStr, clientId: client.id } });
         } else if (!shouldHaveJob && hasJob) {
           addViolation({ ruleId: 'hard_9_frequency', ruleName: 'Frequency respected exactly', severity: 'hard', date: dateStr, clientId: client.id, description: (client.fn || '') + ' ' + (client.ln || '') + ' is scheduled on ' + dateStr + ' but that date does not match her frequency.', suggestedFix: { action: 'review_manually', date: dateStr, clientId: client.id } });
         }
@@ -36464,6 +36501,7 @@ function _computeFormSuggestion(form, impact) {
     var moves = [];
     var totalDistance = 0;
     var allViable = true;
+    var reserved = Object.create(null);
 
     teamJobs.forEach(function(j) {
       var client = (window.PentaClients && window.PentaClients.getClient)
@@ -36476,7 +36514,20 @@ function _computeFormSuggestion(form, impact) {
       allTeamNames.forEach(function(t) {
         if (t === team) return;
         var teamJobsT = (jobs || []).filter(function(jj){ return jj.date === dateStr && jj.team === t && !jj.cancelled; });
-        if (teamJobsT.length >= _typical(t)) return; // no capacity
+        var pending = reserved[t] || [];
+        if (teamJobsT.length + pending.length >= _typical(t)) return;
+        var incoming = Object.assign({}, j, { team: t });
+        var start = jobStartMins(incoming);
+        if (start != null && teamJobsT.concat(pending).some(function (other) {
+          var otherStart = jobStartMins(other);
+          return otherStart != null && start < otherStart + getJobDurationMins(other)
+            && otherStart < start + getJobDurationMins(incoming);
+        })) return;
+        if (client && client.pref_team_is_hard) {
+          var preferred = client.pref_team_id && window.PentaTeams && window.PentaTeams.getById
+            ? window.PentaTeams.getById(client.pref_team_id) : null;
+          if (!preferred || preferred.name !== t) return;
+        }
 
         // Distance: compare to nearest job already on team t that day
         var minDist = null;
@@ -36501,6 +36552,9 @@ function _computeFormSuggestion(form, impact) {
         distance_miles: Math.round(bestAlt.distance_miles * 10) / 10,
         time: j.time || null,
       });
+      var destination = bestAlt.to_team;
+      if (!reserved[destination]) reserved[destination] = [];
+      reserved[destination].push(Object.assign({}, j, { team: destination }));
       totalDistance += bestAlt.distance_miles;
     });
 
@@ -36537,7 +36591,11 @@ async function _executeFormSuggestion(suggestion) {
       if (typeof assignEmployee !== 'function') {
         return { ok: false, error: 'assignEmployee not available' };
       }
-      assignEmployee(payload.target_employee_id, payload.original_team, payload.date);
+      if (!window.PentaAssignments || !window.PentaAssignments.assign) {
+        return { ok: false, error: 'Assignment service unavailable' };
+      }
+      var saved = await assignEmployee(payload.target_employee_id, payload.original_team, payload.date);
+      if (!saved) return { ok: false, error: 'Coverage assignment was not saved' };
       var summary = 'Assigned ' + (payload.target_employee_name || 'employee')
         + ' to ' + payload.original_team + ' on ' + payload.date;
       try { logPendingUpdate('Coverage swap', summary, 'Manager'); } catch (e) {}
@@ -36557,9 +36615,14 @@ async function _executeFormSuggestion(suggestion) {
         var _fgRes = await window.PentaMoveGuard.reviewBatch(_fgItems, 'Check these coverage moves', { source: 'coverage' });
         if (_fgRes.action === 'cancel') return { ok: false, error: 'Cancelled -- nothing was moved.' };
       }
+      if (!payload.moves.length || payload.moves.some(function (mv) {
+        var job = jobs.find(function (x) { return x.id === mv.job_id; });
+        return !job || job.cancelled || job.done || job.team !== mv.from_team || job.date !== payload.date;
+      })) return { ok: false, error: 'Schedule changed. Recalculate coverage.' };
       var movedCount = 0;
       var movedSummary = [];
       // Sprint 10 Phase 3d: collect touched jobs for parallel dual-write.
+      var moveIncomplete = false;
       var _touchedFormMove = [];
       payload.moves.forEach(function(mv) {
         var j = jobs.find(function(x){ return x.id === mv.job_id; });
@@ -36572,7 +36635,15 @@ async function _executeFormSuggestion(suggestion) {
       saveJobs();
       // Schedule Save Queue: sequential, each through the shared helper.
       for (var _fsi = 0; _fsi < _touchedFormMove.length; _fsi++) {
-        await _pentaJobWrite('update', { id: _touchedFormMove[_fsi].id, patch: { team: _touchedFormMove[_fsi].team } });
+        var writeResult = await _pentaJobWrite('update', { id: _touchedFormMove[_fsi].id, patch: { team: _touchedFormMove[_fsi].team } });
+        if (!writeResult || !writeResult.ok) {
+          if (!writeResult || !writeResult.queued) _touchedFormMove[_fsi].team = payload.moves[_fsi].from_team;
+          moveIncomplete = true;
+        }
+      }
+      if (moveIncomplete) {
+        saveJobs();
+        return { ok: false, error: 'Some moves are pending or failed. Refresh and verify coverage before retrying.' };
       }
       try { logPendingUpdate('Job move (coverage)', movedSummary.join('; '), 'Manager'); } catch (e) {}
       try { if (typeof renderCal === 'function') renderCal(); } catch (e) {}
@@ -36651,6 +36722,7 @@ async function assignEmployee(employeeId, team, dateStr, extra) {
   try {
     if (window.PentaAssignments) {
       await window.PentaAssignments.assign(dateStr, team, employeeId, extra);
+      return true;
     }
   } catch (e) {
     console.warn('[Phase 3f] assign failed:', e);
@@ -56001,14 +56073,20 @@ function _pentaRestructureAnalyze(jobList, getClient, opts) {
     var curDist = _rsMedian(dists);
     var curWeekday = +_rsMode(visits.map(function (v) { return _rsWeekday(v.date); }));
     var curTeam = _rsMode(visits.map(function (v) { return v.team; }));
-    var teamLocked = !!c.pref_team_is_hard && c.pref_team;
+    var lockedTeam = null;
+    if (c.pref_team_is_hard) {
+      var resolved = c.pref_team_id && typeof PentaTeams !== 'undefined' && PentaTeams.getById
+        ? PentaTeams.getById(c.pref_team_id) : null;
+      lockedTeam = c.pref_team_id ? (resolved && resolved.name) : c.pref_team;
+      if (!lockedTeam) return; // An unresolved strict preference cannot authorize a move.
+    }
 
     var best = null;
     Object.keys(typical).forEach(function (tk) {
       var t = typical[tk];
       if (t.weekday === curWeekday && t.team === curTeam) return;
       if (t.weekday === 0 || t.weekday === 6) return;              // weekdays only
-      if (teamLocked && t.team !== c.pref_team) return;
+      if (lockedTeam && t.team !== lockedTeam) return;
       if (t.houses / t.days >= opts.maxHousesPerTeamDay) return;   // already full
       var pts = t.points.filter(function (p) { return p.clientId !== clientId; });
       var cen = _rsCentroid(pts);

@@ -167,6 +167,34 @@ async function main() {
     checkTrue('a hypothetical assignment override is reflected without touching real data', proposal2.days['2026-06-01'].teams['B1'].employeeIds.includes('WORKER3'));
   }
 
+  async function audit(change, end = '2026-06-01') {
+    const f = baseFixture();
+    change(f, f.clients[0], f.jobs[0]);
+    const { sandbox } = buildSandbox(f);
+    const plan = await sandbox.buildScheduleProposal('2026-06-01', end, {});
+    return sandbox.validateScheduleHardRules(plan, {}).violations.map(v => v.ruleId);
+  }
+  check('cancelled occurrence is accounted for', (await audit((f,c,j) => j.cancelled = true)).length, 0);
+  check('one-off Tuesday replaces Monday', (await audit((f,c,j) => {
+    c.next = '06/02/2026'; j.date = '2026-06-02';
+  }, '2026-06-02')).length, 0);
+  checkTrue('unresolved team requires review', (await audit((f,c) => {
+    c.pref_team_is_hard = true; c.pref_team_id = 'unknown';
+  })).includes('hard_8_team_preference'));
+  checkTrue('missing required time', (await audit((f,c,j) => {
+    c.pref_time_is_hard = true; c.pref_time = 'morning'; j.time = '';
+  })).includes('hard_7_time_window'));
+  checkTrue('duplicate even at distinct times', (await audit((f,c,j) => {
+    f.jobs.push({...j,id:'J2',time:'13:00'});
+  })).includes('hard_duplicate'));
+  for (const time of ['09:00','10:59','11:00']) {
+    const rules = await audit((f,c,j) => {
+      f.clients.push({...c,id:'CL2',uuid:'CL2-uuid'});
+      f.jobs.push({...j,id:'J2',clientId:'CL2',time});
+    });
+    check('two-hour visit followed by ' + time, rules.includes('hard_overlap'), time !== '11:00');
+  }
+
   // --- validateScheduleHardRules: a clean schedule passes ---
   {
     const fx = baseFixture();

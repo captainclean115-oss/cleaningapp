@@ -61,6 +61,16 @@ const teamLocked = analyze(jobs, id => clients[id], { fromDate: '2026-11-01', to
 check('hard preferred team: never suggests another team', !teamLocked.candidates.some(c => c.clientId === 'Far' && c.suggestedTeam !== 'B1'));
 delete clients.Far.pref_team; delete clients.Far.pref_team_is_hard;
 
+clients.Far.pref_team_id = 'uuid-b1';
+clients.Far.pref_team_is_hard = true;
+for (const name of [null, 'B1', 'M2']) {
+  ctx.PentaTeams = { getById: id => name && id === 'uuid-b1' ? {name} : null };
+  const report = analyze(jobs, id => clients[id], {fromDate:'2026-11-01',toDate:'2026-11-30'});
+  check('adapter team ID resolves to ' + name, report.candidates.some(c => c.clientId === 'Far') === (name === 'M2'));
+}
+delete clients.Far.pref_team_id;
+delete clients.Far.pref_team_is_hard;
+
 // Window is honored.
 const outside = analyze(jobs, id => clients[id], { fromDate: '2026-12-01', toDate: '2026-12-31' });
 check('jobs outside the window ignored', outside.candidates.length === 0 && outside.analyzedClients === 0);
