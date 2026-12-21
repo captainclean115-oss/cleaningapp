@@ -44,6 +44,16 @@ ok('hidden teams never count', idx.byYear['2027'].rev === 250);
 ok('strip runs to Dec 31 next year', html.includes('new Date(today.getFullYear() + 1, 11, 31)'));
 ok('strip uses the one-pass index, not a filter per cell', html.includes('const _dIdx = _revIdx.byDate[dateKey(d)];') && !/for \(let i = 0; i < 365; i\+\+\) \{\s*const d = new Date\(stripStart/.test(html));
 ok('card sits under the map, bottom of the page', html.indexOf('id="schedule-inline-map-wrap"') < html.indexOf('<div id="cal-year-rev-slot"></div>') && html.includes("_yrSlot.innerHTML ="));
+// mp04: the bottom total is a revenue TOTAL -- a manager with "revenue total" off must not see it.
+{
+  const m = html.match(/if \(_yrSlot\) _yrSlot\.innerHTML = \((.*?)\) \?/);
+  const gate = m && new Function('_pentaCan', 'return ' + m[1] + ';');
+  const can = (off) => (k) => k !== off;
+  ok('bottom total hidden when "revenue total" is off', !!gate && gate(can('see_revenue_total')) === false);
+  ok('bottom total hidden when per-day revenue is off', !!gate && gate(can('see_day_revenue')) === false);
+  ok('bottom total shown when both are on', !!gate && gate(can('none')) === true);
+  ok('the switch says top and bottom of schedule', html.includes("['see_revenue_total', 'See revenue totals (top and bottom of schedule)']"));
+}
 ok('jobs load with a stable page order', html.includes(".order('id', { ascending: true })  // yr02"));
 console.log(n + ' passed');
 
