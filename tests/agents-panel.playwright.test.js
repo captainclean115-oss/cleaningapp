@@ -95,13 +95,15 @@ const NOW = new Date('2026-12-18T15:00:00Z'); // 10 AM New York
         if (name === 'reset_maidscore_login_block') { mc.blocked_until_reset = false; mc.status = 'active'; return Promise.resolve({ data: null, error: null }); }
         return Promise.resolve({ data: null, error: { message: 'unknown rpc ' + name } });
       },
-      functions: { invoke: function(fn, opt) { calls.push(['invoke:' + fn, opt.body]); return Promise.resolve({ data: { conversation_id: 'c0000000-0000-4000-8000-000000000009', reply: 'You have 2 cleans tomorrow.', actions: [{ status: 'pending_approval' }] }, error: null }); } }
+      functions: { invoke: function(fn, opt) { calls.push(['invoke:' + fn, opt.body]); if (opt.body.op === 'maidscore_test_login') return Promise.resolve({ data: window.__mcTest, error: null }); return Promise.resolve({ data: { conversation_id: 'c0000000-0000-4000-8000-000000000009', reply: 'You have 2 cleans tomorrow.', actions: [{ status: 'pending_approval' }] }, error: null }); } }
     };
     window.PentaTenant = { current: function() { return BID; } };
     window.__role = 'owner';
     window.getCurrentAppRole = function() { return window.__role; };
     window._sendSMS = function(to, text) { calls.push(['sms', to, text]); return Promise.resolve({ kind: 'rc', msg_id: 'm1' }); };
     window.PentaClaireDrafts = { load: function() {} };
+    // pl01: the MaidsCore tab is only on the Maids plan.
+    if (window.PentaPlan) PentaPlan._set('maids');
     openAdminScreen();
   });
   await page.waitForTimeout(300);
@@ -232,6 +234,24 @@ const NOW = new Date('2026-12-18T15:00:00Z'); // 10 AM New York
   ok('password is not kept anywhere on the page', r.boxEmpty && !r.inPage && !r.leaked);
   ok('status flips to Connected', /Connected/.test(r.txt));
 
+  // bb01: "Test the login" (cloud browser logs in once)
+  await page.evaluate(() => { window.__mcTest = { ok: true, page_title: 'Dashboard' }; });
+  ok('"Test the login" button shows once the login is saved', await page.isVisible('#ag-mc-test'));
+  await page.click('#ag-mc-test');
+  await page.waitForTimeout(200);
+  r = await page.evaluate(() => ({ out: document.getElementById('ag-mc-test-out').innerText, called: window.__calls.filter(c => c[0] === 'invoke:penta-agents' && c[1].op === 'maidscore_test_login').length }));
+  ok('test login calls the server once and says where it landed', r.called === 1 && /It worked/.test(r.out) && /Dashboard/.test(r.out), JSON.stringify(r));
+  await page.evaluate(() => { window.__mcTest = { ok: false, reason: 'cloud_browser_error' }; });
+  await page.click('#ag-mc-test');
+  await page.waitForTimeout(200);
+  r = await page.evaluate(() => document.getElementById('ag-mc-test-out').innerText);
+  ok('cloud browser problem says the one try was not used', /one try was not used/.test(r), r);
+  await page.evaluate(() => { window.__mcTest = { ok: false, reason: 'no_cloud_browser' }; });
+  await page.click('#ag-mc-test');
+  await page.waitForTimeout(200);
+  r = await page.evaluate(() => document.getElementById('ag-mc-test-out').innerText);
+  ok('no Browserbase keys yet says so plainly', /Browserbase keys/.test(r), r);
+
   // Ask Claire
   await page.click('#agents-view .ag-tab[data-tab="ask"]');
   await page.fill('#ag-ask-input', 'What does tomorrow look like?');
@@ -241,7 +261,7 @@ const NOW = new Date('2026-12-18T15:00:00Z'); // 10 AM New York
   await page.click('#ag-ask-send');
   await page.waitForTimeout(250);
   r = await page.evaluate(() => {
-    var inv = window.__calls.filter(c => c[0] === 'invoke:penta-agents');
+    var inv = window.__calls.filter(c => c[0] === 'invoke:penta-agents' && c[1].op === 'ask');
     return { n: inv.length, first: inv[0] && inv[0][1], second: inv[1] && inv[1][1], chat: document.getElementById('ag-chat').innerText };
   });
   ok('Ask sends op:ask to penta-agents', r.first && r.first.op === 'ask' && r.first.message === 'What does tomorrow look like?' && !r.first.conversation_id, JSON.stringify(r.first));

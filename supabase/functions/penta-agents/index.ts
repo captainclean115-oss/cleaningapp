@@ -7,11 +7,15 @@
 // POST { op: "run_agent", agent, task }                  (owner JWT)
 //   Test runs of one agent in shadow mode, for the caller's own company.
 // POST { op: "health" }                                    (any signed-in manager)
+// POST { op: "maidscore_test_login" }                      (owner JWT, Maids plan)
+//   Opens the cloud browser, logs in to MaidsCore ONCE with the saved login,
+//   reports the page it landed on, and closes. A failure blocks further
+//   tries until Tom fixes it (same one-attempt rule as the agents).
 import { createClient } from "npm:@supabase/supabase-js@2.39.3";
 import { MODEL, REGISTRY, runAgent, type RunContext } from "./framework.ts";
 import "./agents.ts";
 import { type AgentName, type Mode, mergeSettings } from "./policy.ts";
-import { getDriver } from "./browser.ts";
+import { getDriver, maidscoreLogin } from "./browser.ts";
 import type Anthropic from "npm:@anthropic-ai/sdk@1.18.0";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -86,6 +90,26 @@ Deno.serve(async (req) => {
 
   if (op === "health") {
     return json(200, { ok: true, model: MODEL, agents: [...REGISTRY.keys()], cloud_browser_connected: getDriver() !== null });
+  }
+  if (op === "maidscore_test_login") {
+    if (String(user.role) !== "owner") return json(403, { error: "Owners only" });
+    const { data: biz } = await admin.from("businesses").select("plan").eq("id", user.business_id).maybeSingle();
+    if (biz?.plan !== "maids") return json(200, { ok: false, reason: "not_maids_plan" });
+    const driver = getDriver();
+    if (!driver) return json(200, { ok: false, reason: "no_cloud_browser" });
+    try {
+      const ctx = await loadContext(user.business_id, user.id, "tom", null);
+      const r = await maidscoreLogin(ctx, driver);
+      if (!r.ok) return json(200, { ok: false, reason: r.reason });
+      const page = await driver.run("read_page", {});
+      const title = String((page.content[0] as { text?: string })?.text || "").split("\n")[0].slice(0, 120);
+      return json(200, { ok: true, page_title: title });
+    } catch (e) {
+      console.error("[penta-agents] maidscore_test_login failed:", (e as Error).message.slice(0, 200));
+      return json(200, { ok: false, reason: "cloud_browser_error" });
+    } finally {
+      await driver.close();
+    }
   }
   if (op === "draft_text_replies") {
     // Messages screen button: the Client agent reads unanswered texts and
