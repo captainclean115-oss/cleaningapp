@@ -22,11 +22,8 @@
 // 50min (RC tokens last ~60min). Cache is per-Edge-Function-instance,
 // not global; warms within a single instance's lifetime.
 //
-// Migration-safe fallback: when an integration row's credentials JSONB
-// has `{"source":"env"}` (Manna Maids' transitional state during the
-// v11.0.2 migration), the function reads from the existing
-// RC_CLIENT_ID / RC_CLIENT_SECRET / RC_REFRESH_TOKEN env vars. Env-source
-// is always treated as OAuth (no env-side JWT path).
+// No shared RingCentral login: each business uses only its own stored
+// credentials (env fallback removed 2026-12-22, migration 154).
 //
 // Manager-text-any-number feature (2026-10-20): an owner/admin/manager/
 // dispatcher caller can now text any valid US phone number without the
@@ -45,11 +42,7 @@
 // Deploy:
 //   supabase functions deploy send-sms --project-ref wymoezilyjmyibmuqqmr
 //
-// Required secrets (only while at least one tenant uses env-source):
-//   RC_CLIENT_ID, RC_CLIENT_SECRET, RC_REFRESH_TOKEN
-// RC_FROM_NUMBER env was previously authoritative; now the from-number
-// comes from the integration row's phone_number_e164 column. Env var
-// becomes a last-ditch fallback only.
+// The from-number comes from the integration row's phone_number_e164.
 
 import { serve } from "https://deno.land/std@0.208.0/http/server.ts";
 import { createClient } from "https://esm.sh/@supabase/supabase-js@2.39.3";
@@ -71,12 +64,6 @@ if (!ANON_KEY) throw new Error("Missing SUPABASE_ANON_KEY env var");
 // invoking the RPC needs to be authenticated — service_role bypasses
 // the authenticated-user requirement entirely.
 const SERVICE_KEY  = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-// Legacy env-source fallbacks. Used only when integrations row's
-// credentials JSONB is {"source":"env"}.
-const ENV_RC_CLIENT_ID     = Deno.env.get("RC_CLIENT_ID")     || "";
-const ENV_RC_CLIENT_SECRET = Deno.env.get("RC_CLIENT_SECRET") || "";
-const ENV_RC_REFRESH_TOKEN = Deno.env.get("RC_REFRESH_TOKEN") || "";
-const ENV_RC_FROM_NUMBER   = Deno.env.get("RC_FROM_NUMBER")   || "";
 
 const corsHeaders = {
   "Access-Control-Allow-Origin": "*",
@@ -383,24 +370,19 @@ serve(async (req) => {
     });
   }
 
-  // Step 4: resolve credentials. Env-source means "use the platform
-  // env vars" (Manna Maids' transitional state, always OAuth). Otherwise
-  // branch on credentials.auth_method: 'jwt' uses the JWT bearer-grant
+  // Step 4: resolve credentials. Branch on credentials.auth_method: 'jwt' uses the JWT bearer-grant
   // path, anything else (missing, 'oauth', or unknown) uses the legacy
   // OAuth refresh-token path so existing rows keep working.
   const credsJson = (row.credentials || {}) as Record<string, unknown>;
   let creds: RcCreds;
-  let fromNumber = row.phone_number_e164 || ENV_RC_FROM_NUMBER;
+  let fromNumber = row.phone_number_e164 || "";
   let requiredFields: ReadonlyArray<"clientId" | "clientSecret" | "refreshToken" | "jwtCredential">;
-  if (credsJson.source === "env") {
-    creds = {
-      authMethod:   "oauth",
-      clientId:     ENV_RC_CLIENT_ID,
-      clientSecret: ENV_RC_CLIENT_SECRET,
-      refreshToken: ENV_RC_REFRESH_TOKEN,
-    };
-    requiredFields = ["clientId", "clientSecret", "refreshToken"] as const;
-  } else if (credsJson.auth_method === "jwt") {
+  // No shared/platform fallback: each business uses only its own stored
+  // credentials (tenant isolation, migration 154).
+  if (credsJson.source !== undefined) {
+    return json(409, { error: "Phone integration needs its own RingCentral login. Reconnect it in Admin." });
+  }
+  if (credsJson.auth_method === "jwt") {
     creds = {
       authMethod:    "jwt",
       clientId:      String(credsJson.client_id      || ""),
