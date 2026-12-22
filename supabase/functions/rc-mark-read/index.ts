@@ -25,9 +25,8 @@
 // Deploy:
 //   supabase functions deploy rc-mark-read --project-ref wymoezilyjmyibmuqqmr
 //
-// Required secrets (only while at least one tenant uses env-source —
-// same set as send-sms / rc-inbox):
-//   RC_CLIENT_ID, RC_CLIENT_SECRET, RC_REFRESH_TOKEN
+// No shared RingCentral login: each business uses only its own stored
+// credentials (env fallback removed 2026-12-22, migration 154).
 //
 // Request shape:
 //   POST { message_id: string }           // numeric string, 1-32 chars
@@ -59,12 +58,6 @@ if (!ANON_KEY) throw new Error("Missing SUPABASE_ANON_KEY env var");
 // Service-role key for the privileged client used to look up integration
 // rows. Mirrors send-sms / rc-inbox.
 const SERVICE_KEY  = Deno.env.get("SUPABASE_SERVICE_ROLE_KEY")!;
-// Legacy env-source fallbacks. Used only when the integration row's
-// credentials JSONB is {"source":"env"}.
-const ENV_RC_CLIENT_ID     = Deno.env.get("RC_CLIENT_ID")     || "";
-const ENV_RC_CLIENT_SECRET = Deno.env.get("RC_CLIENT_SECRET") || "";
-const ENV_RC_REFRESH_TOKEN = Deno.env.get("RC_REFRESH_TOKEN") || "";
-const ENV_RC_FROM_NUMBER   = Deno.env.get("RC_FROM_NUMBER")   || "";
 
 const RC_BASE = "https://platform.ringcentral.com/restapi/v1.0";
 
@@ -218,22 +211,17 @@ serve(async (req) => {
     });
   }
 
-  // Step 4: resolve credentials. Env-source = always OAuth. Otherwise
-  // branch on credentials.auth_method: 'jwt' uses JWT bearer-grant,
-  // anything else uses the legacy OAuth refresh-token path. Mirrors
-  // send-sms and rc-inbox exactly.
+  // Step 4: resolve credentials by credentials.auth_method: 'jwt' uses
+  // JWT bearer-grant, anything else the OAuth refresh-token path.
   const credsJson = (integRow.credentials || {}) as Record<string, unknown>;
   let creds: RcCreds;
   let requiredFields: ReadonlyArray<"clientId" | "clientSecret" | "refreshToken" | "jwtCredential">;
-  if (credsJson.source === "env") {
-    creds = {
-      authMethod:   "oauth",
-      clientId:     ENV_RC_CLIENT_ID,
-      clientSecret: ENV_RC_CLIENT_SECRET,
-      refreshToken: ENV_RC_REFRESH_TOKEN,
-    };
-    requiredFields = ["clientId", "clientSecret", "refreshToken"] as const;
-  } else if (credsJson.auth_method === "jwt") {
+  // No shared/platform fallback: each business uses only its own stored
+  // credentials (tenant isolation, migration 154).
+  if (credsJson.source !== undefined) {
+    return json(409, { error: "Phone integration needs its own RingCentral login. Reconnect it in Admin." });
+  }
+  if (credsJson.auth_method === "jwt") {
     creds = {
       authMethod:    "jwt",
       clientId:      String(credsJson.client_id      || ""),
