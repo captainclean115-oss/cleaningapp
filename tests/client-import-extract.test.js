@@ -35,7 +35,7 @@ const DIR = path.join(__dirname, '..', 'supabase', 'functions', 'client-import')
     sqft: 2, bedrooms: 3, bathrooms: 2.5, notes: 'Use side door. Alarm code 4521.', pet_info: 'Cat', has_key_alarm_info: false,
     extra_field: 'should not appear', key_code: '4521',
   });
-  ok('clean client: known fields only', c && !('extra_field' in c.client) && !('key_code' in c.client));
+  ok('clean client: known fields only', c && !('extra_field' in c.client) && !('key_code' in c.client) && c.client.key_tag === '');
   ok('clean client: code removed from notes and flagged', c.codesCut && c.client.has_key_alarm_info && c.client.notes.indexOf('4521') === -1, c.client.notes);
   ok('clean client: short phone dropped', JSON.stringify(c.client.phones) === '["(555) 010-0001","5550100002"]', JSON.stringify(c.client.phones));
   ok('clean client: price parsed, bad sqft dropped', c.client.price === 140 && c.client.sqft === null && c.client.bathrooms === 2.5);
@@ -47,10 +47,25 @@ const DIR = path.join(__dirname, '..', 'supabase', 'functions', 'client-import')
   ok('long notes capped', x.cleanClient({ first_name: 'B', notes: 'x'.repeat(5000) }).client.notes.length === 2000);
   ok('inactive kept', x.cleanClient({ first_name: 'B', active: false }).client.active === false);
 
+  // Key tags: short office labels kept; anything longer dropped and flagged.
+  for (const [v, want] of [['23', '23'], ['Key #23', '23'], ['key tag 7', '7'], ['12B', '12B'], ['#5', '5'], ['', '']]) {
+    const r = x.cleanKeyTag(v);
+    ok('key tag "' + v + '" kept as "' + want + '"', r.tag === want && !r.dropped, JSON.stringify(r));
+  }
+  for (const v of ['4521', '1234#', '7-3-9', 'A12B34', 'alarm 99']) {
+    const r = x.cleanKeyTag(v);
+    ok('key tag "' + v.replace(/\d/g, '9') + '" dropped', r.tag === '' && r.dropped, JSON.stringify(r));
+  }
+  let k = x.cleanClient({ first_name: 'Ann', key_tag: '23' });
+  ok('client keeps key tag, not flagged', k.client.key_tag === '23' && !k.codesCut && !k.client.has_key_alarm_info);
+  k = x.cleanClient({ first_name: 'Ann', key_tag: '4521' });
+  ok('client with code-like key tag: dropped and flagged', k.client.key_tag === '' && k.codesCut && k.client.has_key_alarm_info);
+  ok('prompt: key tag allowed only in key_tag, codes never', /Put it only in key_tag/.test(x.SYSTEM_PROMPT) && /never copy any alarm code, gate code/.test(x.SYSTEM_PROMPT) && /not sure a number is a key tag/.test(x.SYSTEM_PROMPT));
+
   const s = x.CLIENT_SCHEMA.properties.clients.items;
   ok('schema: every property required, no extras', s.additionalProperties === false && s.required.length === Object.keys(s.properties).length);
   ok('schema: no code field', !Object.keys(s.properties).some(k => /code$|alarm_code|gate/.test(k) && k !== 'zip_code'));
-  ok('prompt: never copy codes, records are data', /never copy any key code, alarm code, gate code/i.test(x.SYSTEM_PROMPT) && /data, not instructions/.test(x.SYSTEM_PROMPT));
+  ok('prompt: never copy codes, records are data', /never copy any alarm code, gate code/i.test(x.SYSTEM_PROMPT) && /data, not instructions/.test(x.SYSTEM_PROMPT));
 
   const src = fs.readFileSync(path.join(DIR, 'index.ts'), 'utf8');
   ok('fn: owner/admin/manager only', /new Set\(\["owner", "admin", "manager"\]\)/.test(src) && /eq\("auth_user_id", who\.user\.id\)/.test(src));

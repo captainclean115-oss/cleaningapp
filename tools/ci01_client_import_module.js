@@ -123,6 +123,7 @@ window.PentaClientImport = (function() {
   function _combine(a, b) {
     ['source_ref', 'first_name', 'last_name', 'address', 'city', 'state', 'zip_code', 'email', 'preferred_day', 'preferred_time', 'pet_info', 'parking_instructions']
       .forEach(function(f) { if (!a[f] && b[f]) a[f] = b[f]; });
+    if (!a.key_tag && b.key_tag) a.key_tag = b.key_tag;
     ['price', 'sqft', 'bedrooms', 'bathrooms'].forEach(function(f) { if (a[f] == null && b[f] != null) a[f] = b[f]; });
     if ((!a.frequency || a.frequency === 'unknown') && b.frequency && b.frequency !== 'unknown') a.frequency = b.frequency;
     (b.phones || []).forEach(function(p) {
@@ -197,6 +198,7 @@ window.PentaClientImport = (function() {
     if (!e.frequency && FREQ_CODE[c.frequency]) u.frequency = FREQ_CODE[c.frequency];
     if (c.notes && !String(e.notes || '').trim()) u.notes = c.notes;
     if (c.has_key_alarm_info && !e.has_key_alarm_note) u.has_key_alarm_note = true;
+    if (c.key_tag && !String(e.key_code || '').trim()) u.key_code = c.key_tag;
     return u;
   }
 
@@ -216,6 +218,7 @@ window.PentaClientImport = (function() {
       bedrooms: c.bedrooms == null ? null : Math.round(c.bedrooms), bathrooms: c.bathrooms,
       pet_info: c.pet_info || null, parking_instructions: c.parking_instructions || null,
       notes: c.notes || null,
+      key_code: c.key_tag || null,
       has_key_alarm_note: !!c.has_key_alarm_info,
       active: c.active !== false, status: c.active !== false ? 'active' : 'inactive',
       tags: [tag]
@@ -247,7 +250,7 @@ window.PentaClientImport = (function() {
     _files = []; _rows = []; _notes = [];
     _sheet().innerHTML = _frame('Import clients',
       '<div style="font-size:14px;line-height:1.5;color:rgba(255,255,255,0.8);margin-bottom:12px">Pick every file you exported from your old software: the client list, notes, keys, preferences. PDF or spreadsheet (save Excel as CSV). They can all look different. Claire matches them up, and you check everything before it is saved.</div>'
-      + '<div style="font-size:12px;color:#fde68a;margin-bottom:12px">Key, alarm and gate codes are never saved. Clients that have them are marked "key / alarm info" so you know to add it where you keep codes.</div>'
+      + '<div style="font-size:12px;color:#fde68a;margin-bottom:12px">Office key tag numbers (like "Key #23") are kept. Alarm, gate, door and lockbox codes are never saved; clients that have them are marked "key / alarm info".</div>'
       + '<label style="display:block;' + BTN_PRI + ';text-align:center">Choose files<input id="client-import-files" type="file" multiple accept=".pdf,.csv,.tsv,.txt,application/pdf,text/csv,text/plain" style="display:none" onchange="PentaClientImport.picked(this.files)"></label>'
       + '<div id="client-import-list" style="margin-top:12px;font-size:13px"></div>'
       + '<div id="client-import-go" style="margin-top:12px"></div>');
@@ -325,7 +328,7 @@ window.PentaClientImport = (function() {
 
   async function _loadExisting() {
     var sb = _sb(), bid = _bid(), all = [], from = 0;
-    var cols = 'id, external_id, first_name, last_name, address, city, state, zip_code, phone, additional_phones, email, frequency, preferred_day, preferred_time, current_price, sqft, bedrooms, bathrooms, pet_info, parking_instructions, notes, has_key_alarm_note';
+    var cols = 'id, external_id, first_name, last_name, address, city, state, zip_code, phone, additional_phones, email, frequency, preferred_day, preferred_time, current_price, sqft, bedrooms, bathrooms, pet_info, parking_instructions, notes, key_code, has_key_alarm_note';
     for (;;) {
       var r = await sb.from('clients').select(cols).eq('business_id', bid).is('deleted_at', null).range(from, from + 999);
       if (r.error) throw r.error;
@@ -350,6 +353,7 @@ window.PentaClientImport = (function() {
       if (r.existing) badges += _badge('Already in Penta: fill blanks', '#93c5fd');
       if (!c.address) badges += _badge('No address', '#fca5a5');
       if (!(c.phones || []).length) badges += _badge('No phone', '#fca5a5');
+      if (c.key_tag) badges += _badge('Key tag ' + c.key_tag, '#86efac');
       if (c.has_key_alarm_info) badges += _badge('Key / alarm info', '#fde68a');
       if (c.active === false) badges += _badge('Inactive', '#a1a1aa');
       if ((c.sources || []).length > 1) badges += _badge('From ' + c.sources.length + ' files', '#86efac');
