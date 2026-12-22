@@ -94,6 +94,9 @@ CREATE TABLE jobs (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uu
   actual_start_at timestamptz, updated_at timestamptz DEFAULT now(), cancelled_at timestamptz, cancelled_by uuid, projection_source text DEFAULT 'manual');
 CREATE TABLE daily_assignments (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid, date date, team text, employee_id uuid,
   deleted_at timestamptz, status_type text, notes text);
+-- production had an old, empty, unused api_keys table before 152 (153 replaces it)
+CREATE TABLE api_keys (id uuid PRIMARY KEY DEFAULT gen_random_uuid(), business_id uuid, key_name text, key_hash text, scopes text[],
+  created_by_user_id uuid, last_used_at timestamptz, revoked_at timestamptz, expires_at timestamptz, created_at timestamptz DEFAULT now());
 CREATE UNIQUE INDEX da_one ON daily_assignments (business_id, date, employee_id) WHERE deleted_at IS NULL;
 CREATE TABLE agent_alerts (id bigserial, business_id uuid, kind text, title text, body text, dedupe_key text);
 CREATE FUNCTION agent_raise_alert(p_business_id uuid, p_agent text, p_severity text, p_kind text, p_title text, p_body text, p_dedupe_key text)
@@ -124,6 +127,11 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   ok('migration 152 applies', s.code === 0, s.err);
   s = q(fs.readFileSync(path.join(ROOT, 'migrations/152_penta_api_keys.sql'), 'utf8'));
   ok('migration 152 can run twice', s.code === 0 && q(`SELECT count(*) FROM cron.job WHERE jobname='api-key-log-trim';`).out === '1', s.err);
+  ok('152 alone leaves the old api_keys table in place (as production did)', q(`SELECT count(*) FROM information_schema.columns WHERE table_name='api_keys' AND column_name='key_name';`).out === '1');
+  s = q(fs.readFileSync(path.join(ROOT, 'migrations/153_api_keys_replace_unused.sql'), 'utf8'));
+  ok('migration 153 replaces the empty old table', s.code === 0 && q(`SELECT count(*) FROM information_schema.columns WHERE table_name='api_keys' AND column_name IN ('name','key_hint','active');`).out === '3', s.err);
+  s = q(fs.readFileSync(path.join(ROOT, 'migrations/153_api_keys_replace_unused.sql'), 'utf8'));
+  ok('migration 153 can run twice', s.code === 0, s.err);
   // Grokbot webhook on, so we can prove key changes are not echoed back.
   asTom(`SELECT set_grokbot_webhook('${BID}', 'https://hooks.example.com/abc123');`);
 
@@ -234,6 +242,10 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   ok('more than 120 calls a minute is refused', /Too many calls/.test(call(KEY, 'help')._err || ''));
   q(`DELETE FROM api_key_log WHERE action = 'help';`);
   asTom(`SELECT revoke_api_key('${BID}', '${made.id}');`);
+  ok('153 never drops a table that has keys in it', (() => {
+    const x = q(`BEGIN; ALTER TABLE api_keys ADD COLUMN key_name text; ${fs.readFileSync(path.join(ROOT, 'migrations/153_api_keys_replace_unused.sql'), 'utf8')} ROLLBACK;`);
+    return x.code !== 0 && /has rows/.test(x.err) && q(`SELECT count(*) FROM api_keys;`).out !== '0';
+  })());
   ok('a turned-off key stops working at once', /Invalid API key/.test(call(KEY, 'help')._err || ''));
   ok('the other key still works', call(RO, 'help').ok === true);
 } finally {
