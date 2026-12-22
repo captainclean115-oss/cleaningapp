@@ -23,12 +23,19 @@ Admin → Clients → **Import clients**. Owner, admin or manager only.
    client_import`). **Undo** soft-deletes that import's clients that have no
    cleans yet.
 
-## Codes are never stored
+## Key tags kept, codes never stored
 
-Claude is told never to copy key, alarm, gate, lockbox, garage or door codes,
-PINs or key-tag numbers. `extract.ts` also cuts anything code-like near those
-words from every field. Such clients get `has_key_alarm_note = true` and a
-"Key / alarm info" badge. No import field maps to `key_code` or `gate_code`.
+Office key tag (key hook) numbers are kept: Claude puts them only in
+`key_tag`, which is saved to `clients.key_code` (new clients, or existing
+clients whose key code is blank). A tag must be 1-3 digits with an optional
+letter ("23", "12B"); anything longer could be a code, so it is dropped and the
+client is flagged.
+
+Claude is told never to copy alarm, gate, lockbox, garage, door or keypad
+codes, PINs or passwords. `extract.ts` also cuts anything code-like near
+those words from every other field. Such clients get `has_key_alarm_note =
+true` and a "Key / alarm info" badge. Nothing is written to `gate_code` or
+the older `client_keys` table.
 
 ## Deploy
 

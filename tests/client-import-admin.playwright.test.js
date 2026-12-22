@@ -100,9 +100,9 @@ fs.writeFileSync(f2, 'Customer,Note\nAnn Example,Alarm code 4521 side door\nDee 
       'clients.csv': [
         { source_ref: 'C100', first_name: 'Ann', last_name: 'Example', address: '12 Sample Rd', city: '', state: '', zip_code: '', phones: ['555-010-0001'], email: '', frequency: 'every_2_weeks', price: 140, sqft: null, bedrooms: null, bathrooms: null, pet_info: '', parking_instructions: '', notes: '', has_key_alarm_info: false, active: true },
         { source_ref: 'C200', first_name: 'Bob', last_name: 'Sample', address: '9 Test Ave', city: '', state: '', zip_code: '', phones: ['555-010-0002'], email: '', frequency: 'weekly', price: null, sqft: null, bedrooms: null, bathrooms: null, pet_info: '', parking_instructions: '', notes: '', has_key_alarm_info: false, active: true },
-        { source_ref: 'C300', first_name: 'Cy', last_name: 'Old', address: '4 Former St', city: '', state: '', zip_code: '', phones: ['555-010-0003'], email: '', frequency: 'monthly', price: 99, sqft: null, bedrooms: null, bathrooms: null, pet_info: 'Cat', parking_instructions: '', notes: 'Cy note', has_key_alarm_info: false, active: true }],
+        { source_ref: 'C300', first_name: 'Cy', last_name: 'Old', address: '4 Former St', city: '', state: '', zip_code: '', phones: ['555-010-0003'], email: '', frequency: 'monthly', price: 99, sqft: null, bedrooms: null, bathrooms: null, pet_info: 'Cat', parking_instructions: '', notes: 'Cy note', key_tag: '7', has_key_alarm_info: false, active: true }],
       'keys-notes.csv': [
-        { source_ref: '', first_name: 'Ann', last_name: 'Example', address: '', city: '', state: '', zip_code: '', phones: [], email: '', frequency: 'unknown', price: null, sqft: null, bedrooms: null, bathrooms: null, pet_info: '', parking_instructions: '', notes: 'Alarm code [removed] side door', has_key_alarm_info: true, active: true },
+        { source_ref: '', first_name: 'Ann', last_name: 'Example', address: '', city: '', state: '', zip_code: '', phones: [], email: '', frequency: 'unknown', price: null, sqft: null, bedrooms: null, bathrooms: null, pet_info: '', parking_instructions: '', notes: 'Alarm code [removed] side door', key_tag: '23', has_key_alarm_info: true, active: true },
         { source_ref: '', first_name: 'Dee', last_name: 'New', address: '', city: '', state: '', zip_code: '', phones: [], email: '', frequency: 'unknown', price: null, sqft: null, bedrooms: null, bathrooms: null, pet_info: 'Dog Max', parking_instructions: '', notes: '', has_key_alarm_info: false, active: true }]
     };
     window.supabaseClient = {
@@ -134,7 +134,7 @@ fs.writeFileSync(f2, 'Customer,Note\nAnn Example,Alarm code 4521 side door\nDee 
   ok('CSV parts keep the header row', r.inv.every(i => /^(Cust#|Customer),/.test(i[1].text)));
   ok('4 clients: 3 new, 1 already in Penta', /4\s*clients found: 3 new, 1 already in Penta/.test(r.txt), r.txt.slice(0, 200));
   const ann = r.rows.find(x => /Ann Example/.test(x.t));
-  ok('Ann from 2 files is one row, flagged key/alarm', r.rows.filter(x => /Ann Example/.test(x.t)).length === 1 && /From 2 files/.test(ann.t) && /Key \/ alarm info/.test(ann.t), ann && ann.t);
+  ok('Ann from 2 files is one row, flagged key/alarm, key tag shown', r.rows.filter(x => /Ann Example/.test(x.t)).length === 1 && /From 2 files/.test(ann.t) && /Key \/ alarm info/.test(ann.t) && /Key tag 23/.test(ann.t), ann && ann.t);
   ok('code warning shown', /had a key or alarm code/.test(r.txt));
   const cy = r.rows.find(x => /Cy Old/.test(x.t));
   ok('existing client matched and unticked', cy && /Already in Penta/.test(cy.t) && !cy.on);
@@ -152,11 +152,12 @@ fs.writeFileSync(f2, 'Customer,Note\nAnn Example,Alarm code 4521 side door\nDee 
   ok('all for the caller\'s business', ins.every(c => c.business_id === 'b0000000-0000-4000-8000-000000000001'));
   ok('all tagged with this import', ins.every(c => c.tags && c.tags.length === 1 && /^import:/.test(c.tags[0])));
   const annRow = ins.find(c => c.first_name === 'Ann');
-  ok('Ann merged: ref, phone, freq, price, note, flag', annRow.external_id === 'C100' && annRow.phone === '555-010-0001' && annRow.frequency === 'RMS-EOW' && annRow.current_price === 140 && /side door/.test(annRow.notes) && annRow.has_key_alarm_note === true, JSON.stringify(annRow));
-  ok('no code stored anywhere', !JSON.stringify(r.writes).includes('4521') && !ins.some(c => 'key_code' in c || 'gate_code' in c));
+  ok('Ann merged: ref, phone, freq, price, note, flag', annRow.external_id === 'C100' && annRow.phone === '555-010-0001' && annRow.frequency === 'RMS-EOW' && annRow.current_price === 140 && /side door/.test(annRow.notes) && annRow.has_key_alarm_note === true && annRow.key_code === '23', JSON.stringify(annRow));
+  ok('no code stored anywhere', !JSON.stringify(r.writes).includes('4521') && !ins.some(c => 'gate_code' in c));
+  ok('client without a key tag gets none', ins.find(c => c.first_name === 'Bob').key_code === null);
   ok('client without a number gets an import id', /^imp_/.test(ins.find(c => c.first_name === 'Dee').external_id));
   const up = r.writes.filter(w => w[0] === 'update' && w[1] === 'clients');
-  ok('existing client: only blanks filled', up.length === 1 && JSON.stringify(Object.keys(up[0][2]).sort()) === JSON.stringify(['current_price', 'frequency', 'notes', 'pet_info']) && up[0][4] === 1, JSON.stringify(up));
+  ok('existing client: only blanks filled', up.length === 1 && JSON.stringify(Object.keys(up[0][2]).sort()) === JSON.stringify(['current_price', 'frequency', 'key_code', 'notes', 'pet_info']) && up[0][4] === 1, JSON.stringify(up));
   ok('existing client update scoped to business', up[0][3].some(f => f[1] === 'business_id'));
   ok('existing email not overwritten', r.clients.find(c => c.id === 'u-existing').email === 'cy@example.invalid');
   ok('import run recorded', r.import_runs.length === 1 && r.import_runs[0].clients_created === 3 && r.import_runs[0].clients_updated === 1 && r.import_runs[0].warnings_json.kind === 'client_import');
