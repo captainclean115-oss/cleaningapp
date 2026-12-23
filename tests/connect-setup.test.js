@@ -14,6 +14,7 @@ const F = path.join(__dirname, '..', 'supabase', 'functions');
 const cs = fs.readFileSync(path.join(F, 'connect-setup', 'index.ts'), 'utf8');
 const sms = fs.readFileSync(path.join(F, 'send-sms', 'index.ts'), 'utf8');
 const m = fs.readFileSync(path.join(__dirname, '..', 'migrations', '156_connection_secrets_write_only.sql'), 'utf8');
+const m157 = fs.readFileSync(path.join(__dirname, '..', 'migrations', '157_connection_tables_service_role.sql'), 'utf8');
 const live = fs.readFileSync(path.join(__dirname, 'live', '156-dry-run.sql'), 'utf8');
 
 ok('setup: owner/admin only, from own users row', /SETUP_ROLES = new Set\(\["owner", "admin"\]\)/.test(cs) && /eq\("auth_user_id", who\.user\.id\)/.test(cs) && /me\.deleted_at/.test(cs));
@@ -39,6 +40,7 @@ ok('156: all table rights removed from browser roles', /REVOKE ALL ON public\.bu
 ok('156: only non-secret columns readable', /GRANT SELECT \(([^)]*)\)\s*ON public\.business_phone_integrations/.test(m) && !/credentials/.test(m.match(/GRANT SELECT \(([^)]*)\)\s*ON public\.business_phone_integrations/)[1])
    && !/password/.test(m.match(/GRANT SELECT \(([^)]*)\)\s*ON public\.business_geotab_integrations/)[1]));
 ok('156: no write grants', !/GRANT (INSERT|UPDATE|DELETE|ALL)/.test(m));
+ok('157: server can read + save both tables, browser roles untouched', /GRANT SELECT, INSERT, UPDATE ON public\.business_phone_integrations\s+TO service_role/.test(m157) && /GRANT SELECT, INSERT, UPDATE ON public\.business_geotab_integrations TO service_role/.test(m157) && !/anon|authenticated;|TO authenticated/.test(m157.replace(/^--.*$/gm, '')));
 ok('dry run ends in RAISE, made-up emails only', /RAISE EXCEPTION 'RESULT %', r;\s*END \$t\$;\s*$/.test(live) && (live.match(/[\w.+-]+@[\w.-]+\.[a-z]+/g) || []).every(e => /@example\.invalid$/.test(e)));
 console.log(`\n${n} passed, ${bad} failed`);
 process.exit(bad ? 1 : 0);
