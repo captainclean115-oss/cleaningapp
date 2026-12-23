@@ -64,6 +64,7 @@ check('openConversation sets contact name via textContent', /const nameEl = docu
       messages: [{ creationTime: '2026-01-01T00:00:00Z', body: PAYLOAD, direction: 'Inbound' }] }],
     matchClientByPhone: () => null,
     formatMsgTime: () => '1:00 PM',
+    window: {},
     _inboxFilter: 'all',
     _threadLastTime: (t) => Math.max.apply(null, t.messages.map(m => new Date(m.creationTime).getTime())),
   };

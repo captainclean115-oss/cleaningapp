@@ -83,6 +83,34 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
   opened = await page.evaluate(() => ({ tabs: window.__tabs, search: document.getElementById('search').value, exp: expandedId }));
   ok('tapping the name opens Clients on that client', opened.tabs.indexOf('clients') !== -1 && opened.search === 'Pat Example' && opened.exp === 'c-probe-1', JSON.stringify(opened));
 
+  // cd02: Claire's waiting draft shows as a tag + fills the reply box.
+  await page.evaluate(() => {
+    window.__rpc = [];
+    window.supabaseClient.rpc = function(fn, args) { window.__rpc.push([fn, args]);
+      if (fn === 'approve_agent_message') return Promise.resolve({ data: { to_phone: '+15550100002', text: args.p_final_text }, error: null });
+      return Promise.resolve({ data: true, error: null }); };
+    window._sendSMS = function(to, text) { window.__sent = [to, text]; return Promise.resolve({ kind: 'sent', msg_id: '9' }); };
+    try { showTab('messages'); } catch (e) {}
+    PentaClaireDrafts._set([{ id: 'a-probe-1', summary: 'reply', payload: { to_phone: '+15550100002', message_text: 'Hi Sam, <b>yes</b> we can.' } }]);
+    showInbox();
+  });
+  ok('no draft cards above the list', await page.evaluate(() => document.getElementById('claire-drafts').innerHTML === ''));
+  ok('Draft tag on that conversation only', await page.evaluate(() => { var tags = [...document.querySelectorAll('#inbox-list .claire-draft-tag')]; return tags.length === 1 && tags[0].closest('.msg-thread-card').textContent.includes('Sam Probe'); }));
+  await page.evaluate(() => { window.generateAIDraft = function() { window.__ai = true; }; window.__ai = false; openConversation(rcConversations.findIndex(t => t.phone === '+15550100002')); });
+  ok('Claire draft fills the reply box (as text)', await page.evaluate(() => document.getElementById('draft-text').value === 'Hi Sam, <b>yes</b> we can.' && document.getElementById('draft-label').textContent.includes("Claire's draft") && !window.__ai));
+  ok('Reject shown', await page.evaluate(() => document.getElementById('draft-reject-btn').style.display === ''));
+  await page.evaluate(() => { document.getElementById('draft-text').value = 'Hi Sam, edited.'; window.confirm = () => true; });
+  await page.click('#rc-conv-section .draft-btn.send');
+  await page.waitForTimeout(200);
+  ok('Send approves the draft with the edited text', await page.evaluate(() => window.__rpc.some(r => r[0] === 'approve_agent_message' && r[1].p_action_id === 'a-probe-1' && r[1].p_final_text === 'Hi Sam, edited.') && window.__sent && window.__sent[1] === 'Hi Sam, edited.'));
+  ok('sent bubble is plain text', await page.evaluate(() => { var b = [...document.querySelectorAll('#conv-messages .conv-bubble.mine')].pop(); return b && b.textContent === 'Hi Sam, edited.'; }));
+  ok('draft gone after send', await page.evaluate(() => !PentaClaireDrafts.draftFor('+15550100002') && !document.getElementById('draft-text').dataset.claireId));
+  await page.evaluate(() => { PentaClaireDrafts._set([{ id: 'a-probe-2', summary: 'r', payload: { to_phone: '+15550100002', message_text: 'second' } }]); showInbox(); window.__ai = false; openConversation(rcConversations.findIndex(t => t.phone === '+15550100002')); });
+  await page.click('#draft-reject-btn');
+  await page.waitForTimeout(200);
+  ok('Reject drops it and makes a normal AI draft', await page.evaluate(() => window.__rpc.some(r => r[0] === 'decide_agent_action' && r[1].p_action_id === 'a-probe-2' && r[1].p_decision === 'reject') && window.__ai && document.getElementById('draft-label').textContent === '✨ AI Draft'));
+  ok('only drafts from the last 2 days are loaded', /\.gte\('created_at', new Date\(Date\.now\(\) - 2 \* 86400000\)\.toISOString\(\)\)/.test(fs.readFileSync(path.join(ROOT, 'index.html'), 'utf8')));
+
   const fn = fs.readFileSync(path.join(ROOT, 'supabase', 'functions', 'rc-mark-read', 'index.ts'), 'utf8');
   ok('rc-mark-read only sends Read or Unread', /read_status must be Read or Unread/.test(fn) && /JSON\.stringify\(\{ readStatus \}\)/.test(fn) && /payload\.read_status === "Unread" \? "Unread" : "Read"/.test(fn));
   ok('no page errors', errors.length === 0, errors.slice(0, 3).join(' | '));
