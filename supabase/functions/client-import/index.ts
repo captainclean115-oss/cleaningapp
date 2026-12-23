@@ -3,7 +3,10 @@
 // PentaClientImport). Nothing is saved here; the owner reviews the result
 // in the app and saves it with their own login (row-level security).
 //
-// POST { file_name, part, text }   owner / admin / manager JWT only
+// POST { file_name, part, text, kind? }   owner / admin / manager JWT only
+//   kind: "clients" (default) or "staff" (onboarding staff import; returns
+//   { staff: ImportedStaff[], codes_removed }; Social Security, bank and
+//   license numbers are never returned).
 //   text: up to 40,000 characters of plain text the browser pulled from a
 //   PDF or CSV.
 // 200  { clients: ImportedClient[], codes_removed: number }
@@ -16,7 +19,7 @@
 //   supabase functions deploy client-import --project-ref wymoezilyjmyibmuqqmr
 import { createClient } from "npm:@supabase/supabase-js@2.39.3";
 import Anthropic from "npm:@anthropic-ai/sdk@1.18.0";
-import { CLIENT_SCHEMA, SYSTEM_PROMPT, cleanClient } from "./extract.ts";
+import { CLIENT_SCHEMA, SYSTEM_PROMPT, STAFF_PROMPT, STAFF_SCHEMA, cleanClient, cleanStaff } from "./extract.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
 const ANON_KEY = Deno.env.get("SUPABASE_ANON_KEY") || "";
@@ -57,12 +60,13 @@ Deno.serve(async (req) => {
   if (rateErr) return json(503, { error: "Try again in a minute" });
   if (rateOk !== true) return json(429, { error: "Too many files at once. Wait an hour and try the rest." });
 
-  let body: { file_name?: unknown; part?: unknown; text?: unknown };
+  let body: { file_name?: unknown; part?: unknown; text?: unknown; kind?: unknown };
   try { body = await req.json(); } catch { return json(400, { error: "Bad request" }); }
   const text = typeof body.text === "string" ? body.text : "";
   if (!text.trim()) return json(400, { error: "That part of the file had no text" });
   if (text.length > MAX_TEXT) return json(413, { error: "Part too large" });
   const fileName = String(body.file_name || "file").replace(/[^\w .\-()]/g, "").slice(0, 80);
+  const staffMode = body.kind === "staff";
   const part = Number.isFinite(Number(body.part)) ? Math.max(1, Math.floor(Number(body.part))) : 1;
 
   let resp;
@@ -74,8 +78,8 @@ Deno.serve(async (req) => {
       betas: ["server-side-fallback-2026-07-01"],
       fallbacks: "default",
       thinking: { type: "adaptive" },
-      output_config: { effort: "low", format: { type: "json_schema", schema: CLIENT_SCHEMA } },
-      system: SYSTEM_PROMPT,
+      output_config: { effort: "low", format: { type: "json_schema", schema: staffMode ? STAFF_SCHEMA : CLIENT_SCHEMA } },
+      system: staffMode ? STAFF_PROMPT : SYSTEM_PROMPT,
       messages: [{
         role: "user",
         content: `File: ${fileName} (part ${part})\n<file_text>\n${text}\n</file_text>`,
@@ -92,8 +96,22 @@ Deno.serve(async (req) => {
   if (r.stop_reason === "max_tokens") return json(413, { error: "Part too large" });
   // deno-lint-ignore no-explicit-any
   const out = (r.content || []).filter((b: any) => b.type === "text").map((b: any) => b.text).join("");
-  let parsed: { clients?: unknown };
+  let parsed: { clients?: unknown; staff?: unknown };
   try { parsed = JSON.parse(out); } catch { return json(502, { error: "Claire's answer was incomplete. Try again." }); }
+
+  if (staffMode) {
+    const staff = [];
+    let cut = 0;
+    for (const raw of Array.isArray(parsed.staff) ? parsed.staff : []) {
+      if (!raw || typeof raw !== "object") continue;
+      const c = cleanStaff(raw as Record<string, unknown>);
+      if (!c) continue;
+      if (c.cut) cut++;
+      staff.push(c.staff);
+    }
+    console.log(`[client-import] staff business=${me.business_id} part=${part} staff=${staff.length} numbers_removed=${cut}`);
+    return json(200, { staff, codes_removed: cut });
+  }
 
   const clients = [];
   let codesRemoved = 0;

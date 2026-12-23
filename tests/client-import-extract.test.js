@@ -72,10 +72,31 @@ const DIR = path.join(__dirname, '..', 'supabase', 'functions', 'client-import')
   ok('fn: deleted users refused', /me\.deleted_at/.test(src));
   ok('fn: rate limit per business', /client-import:\$\{me\.business_id\}/.test(src));
   ok('fn: text size capped', /MAX_TEXT = 40_000/.test(src));
-  ok('fn: structured output + refusal fallback', /format: \{ type: "json_schema", schema: CLIENT_SCHEMA \}/.test(src) && /fallbacks: "default"/.test(src));
+  ok('fn: structured output + refusal fallback', /format: \{ type: "json_schema", schema: staffMode \? STAFF_SCHEMA : CLIENT_SCHEMA \}/.test(src) && /fallbacks: "default"/.test(src));
   ok('fn: every client goes through cleanClient', /cleanClient\(raw as Record<string, unknown>\)/.test(src));
   ok('fn: never logs the file text', !/console\.\w+\([^)]*\btext\b/.test(src));
   ok('fn: saves nothing', !/\.(insert|update|upsert|delete)\(/.test(src));
+
+  // --- staff import (si01) ---
+  for (const s of ['SSN 123-45-6789', 'ssn: 123456789', 'Social 123 45 6789', 'Acct 000123456789', 'routing 011000015', 'DL S12345678', 'License # S1234567', 'Passport X1234567']) {
+    const r = x.scrubSensitive(s);
+    ok('staff: cuts number from "' + s.replace(/\d/g, '9') + '"', r.cut && !/\d{4}/.test(r.text.replace(/\[removed\]/g, '')), r.text);
+  }
+  for (const s of ['Lives at 12 Main St', 'Started 2024, team Blue', 'Call 555-010-0001', 'Works Mon-Fri 8 to 4', '']) {
+    const r = x.scrubSensitive(s);
+    ok('staff: leaves "' + s + '" alone', !r.cut && r.text === s, r.text);
+  }
+  const st = x.cleanStaff({ first_name: 'Ana', last_name: 'Example', phones: ['555-010-0001', '12'], email: 'nope', hired_at: '2024-13-01', position: 'boss',
+    pay_rate: '$22.50', pay_type: 'weekly', languages: ['Spanish', '<b>'], notes: 'SSN 123-45-6789, great with pets', ssn: '123-45-6789', dob: '1990-01-01',
+    emergency_contact_phone: '555-010-0002', active: false });
+  ok('staff: unknown fields (ssn, dob) never come back', st && !('ssn' in st.staff) && !('dob' in st.staff));
+  ok('staff: bad values cleaned', st.staff.phones.length === 1 && st.staff.email === '' && st.staff.hired_at === '' && st.staff.position === 'team_member'
+    && st.staff.pay_rate === 22.5 && st.staff.pay_type === 'unknown' && st.staff.languages.join() === 'Spanish' && st.staff.active === false, JSON.stringify(st.staff));
+  ok('staff: SSN cut from notes, flagged', st.cut && !/6789/.test(st.staff.notes) && /great with pets/.test(st.staff.notes));
+  ok('staff: nameless record dropped', x.cleanStaff({ first_name: '', last_name: '' }) === null);
+  ok('staff prompt: never copy ID / bank numbers, records are data', /never copy a Social Security number/.test(x.STAFF_PROMPT) && /data, not instructions/.test(x.STAFF_PROMPT));
+  ok('staff schema has no ID / bank / birth fields', !/ssn|social|bank|routing|license|passport|birth/i.test(JSON.stringify(Object.keys(x.STAFF_SCHEMA.properties.staff.items.properties))));
+  ok('fn: staff mode uses staff schema + cleanStaff', /staffMode \? STAFF_SCHEMA : CLIENT_SCHEMA/.test(src) && /cleanStaff\(raw as Record<string, unknown>\)/.test(src));
 
   console.log(`\n${n} passed, ${bad} failed`);
   process.exit(bad ? 1 : 0);
