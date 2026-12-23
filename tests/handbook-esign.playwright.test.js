@@ -111,7 +111,7 @@ fs.writeFileSync(txt, 'WELCOME\nWelcome to Sample Cleaning Co. <script>window.__
   });
   const body = () => page.evaluate(() => document.getElementById('admin-handbook-body').innerText);
 
-  await page.evaluate(() => openAdminScreen()); await page.waitForTimeout(300);
+  await page.evaluate(() => { openAdminScreen(); PentaSettingsTabs.show('onboard'); }); await page.waitForTimeout(300);
   let t = await body();
   ok('Admin: built-in by default', /Using the built-in handbook/.test(t), t);
   ok('Admin: 0 of 2 signed, names listed, no-login flagged', /0 of 2/.test(t) && /Ana Example/.test(t) && /Ben Sample \(no login\)/.test(t), t);
