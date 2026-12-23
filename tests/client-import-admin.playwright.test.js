@@ -109,6 +109,7 @@ fs.writeFileSync(f2, 'Customer,Note\nAnn Example,Alarm code 4521 side door\nDee 
       from: q,
       rpc: function() { return Promise.resolve({ data: null, error: null }); },
       functions: { invoke: function(name, opts) {
+        if (name !== 'client-import') return Promise.resolve({ data: {}, error: null });
         db.invokes.push([name, opts.body]);
         return Promise.resolve({ data: { clients: FAKE[opts.body.file_name] || [], codes_removed: opts.body.file_name === 'keys-notes.csv' ? 1 : 0 }, error: null });
       } }

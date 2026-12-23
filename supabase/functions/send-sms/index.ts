@@ -357,6 +357,51 @@ serve(async (req) => {
     }
   }
 
+  // Step 3a (onboarding part 4): a business on Text Request sends
+  // through its own Text Request line (API key + dashboard id saved by
+  // the connect-setup function). Same STOP list, recipient and rate
+  // limits as above; nothing below runs for it.
+  const trInteg = await admin.rpc("get_active_phone_integration", {
+    p_business_id: businessId,
+    p_provider:    "text_request",
+  });
+  const trRow = (trInteg.data && trInteg.data[0]) || null;
+  if (trRow) {
+    const c = (trRow.credentials || {}) as Record<string, unknown>;
+    const apiKey = String(c.api_key || ""), dashboardId = String(c.dashboard_id || "");
+    if (!apiKey || !/^\d{1,12}$/.test(dashboardId)) {
+      return json(500, { error: "Text Request setup is incomplete. Reconnect it in Admin." });
+    }
+    try {
+      const resp = await fetch(
+        `https://api.textrequest.com/api/v3/dashboards/${dashboardId}/contacts/${toLast10}/messages`,
+        {
+          method: "POST",
+          headers: { "x-api-key": apiKey, "Content-Type": "application/json" },
+          body: JSON.stringify({ body: message, sender_name: "Penta" }),
+        },
+      );
+      if (!resp.ok) {
+        const detail = await resp.text();
+        await admin.rpc("mark_phone_integration_error", {
+          p_business_id: businessId, p_provider: "text_request",
+          p_error: `Text Request send ${resp.status}: ${detail.slice(0, 200)}`,
+        });
+        return json(502, { error: "Text Request send failed", status: resp.status });
+      }
+      const sent = await resp.json().catch(() => ({}));
+      await admin.rpc("mark_phone_integration_used", { p_business_id: businessId, p_provider: "text_request" });
+      await admin.rpc("rate_limit_increment", { p_key: userRateKey,   p_window_seconds: 3600 });
+      await admin.rpc("rate_limit_increment", { p_key: tenantRateKey, p_window_seconds: 3600 });
+      return json(200, { ok: true, msg_id: (sent as Record<string, unknown>).message_id || null, to, from: trRow.phone_number_e164 || "" });
+    } catch (e) {
+      const msg = (e as Error).message || String(e);
+      await admin.rpc("mark_phone_integration_error", { p_business_id: businessId, p_provider: "text_request", p_error: msg.slice(0, 200) });
+      console.error("[send-sms] Text Request exception:", msg);
+      return json(500, { error: "SMS exception" });
+    }
+  }
+
   // Step 3: resolve this tenant's RC integration.
   const integ = await admin.rpc("get_active_phone_integration", {
     p_business_id: businessId,
