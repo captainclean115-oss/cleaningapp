@@ -53,7 +53,8 @@ check('renderInbox escapes displayName', renderInboxSrc.includes('${escapeHtml(d
 check('renderInbox escapes preview after substring', renderInboxSrc.includes('${escapeHtml(String(preview).substring(0,60))}'));
 check('renderInbox has no raw ${displayName} / ${preview', !/\$\{displayName\}|\$\{preview\./.test(renderInboxSrc));
 check('openConversation escapes body', openConvSrc.includes('${escapeHtml(body)}') && !openConvSrc.includes('>${body}<'));
-check('openConversation sets contact name via textContent', /getElementById\('conv-name'\)\.textContent/.test(openConvSrc));
+// su01: the name element is held in nameEl, still set via textContent.
+check('openConversation sets contact name via textContent', /const nameEl = document\.getElementById\('conv-name'\);\s*nameEl\.textContent = /.test(openConvSrc) && !/nameEl\.innerHTML/.test(openConvSrc));
 {
   const list = { innerHTML: '' };
   const sb = {
@@ -63,6 +64,8 @@ check('openConversation sets contact name via textContent', /getElementById\('co
       messages: [{ creationTime: '2026-01-01T00:00:00Z', body: PAYLOAD, direction: 'Inbound' }] }],
     matchClientByPhone: () => null,
     formatMsgTime: () => '1:00 PM',
+    _inboxFilter: 'all',
+    _threadLastTime: (t) => Math.max.apply(null, t.messages.map(m => new Date(m.creationTime).getTime())),
   };
   vm.createContext(sb);
   vm.runInContext(escapeHtmlSrc + '\n' + renderInboxSrc + '\nrenderInbox();', sb);

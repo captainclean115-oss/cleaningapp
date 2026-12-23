@@ -29,7 +29,8 @@
 // credentials (env fallback removed 2026-12-22, migration 154).
 //
 // Request shape:
-//   POST { message_id: string }           // numeric string, 1-32 chars
+//   POST { message_id: string,            // numeric string, 1-32 chars
+//          read_status?: "Read"|"Unread" } // su01: default "Read"
 // Response shape:
 //   200  { ok: true }                     // marked read
 //   400  { error: "..." }                 // bad payload / bad id format
@@ -184,7 +185,7 @@ serve(async (req) => {
   // 1-32 digits. RC message ids are numeric; the strict regex blocks
   // a caller from passing an arbitrary path segment (e.g. ".." or
   // "abc/extension/~/sms") that could redirect the PUT.
-  let payload: { message_id?: unknown };
+  let payload: { message_id?: unknown; read_status?: unknown };
   try {
     payload = await req.json();
   } catch {
@@ -197,6 +198,11 @@ serve(async (req) => {
   if (!/^\d{1,32}$/.test(messageId)) {
     return json(400, { error: "message_id must be 1-32 digits" });
   }
+  // su01: "Mark unread" in the inbox. Only these two values reach RC.
+  if (payload.read_status !== undefined && payload.read_status !== "Read" && payload.read_status !== "Unread") {
+    return json(400, { error: "read_status must be Read or Unread" });
+  }
+  const readStatus = payload.read_status === "Unread" ? "Unread" : "Read";
 
   // Step 3: resolve this tenant's RC integration.
   const integ = await admin.rpc("get_active_phone_integration", {
@@ -277,7 +283,7 @@ serve(async (req) => {
         Authorization: `Bearer ${accessToken}`,
         "Content-Type": "application/json",
       },
-      body: JSON.stringify({ readStatus: "Read" }),
+      body: JSON.stringify({ readStatus }),
     });
   } catch (e) {
     const msg = (e as Error).message || String(e);

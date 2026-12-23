@@ -677,6 +677,12 @@ body {
 .conv-back { background: none; border: none; color: var(--accent);
   font-size: 22px; cursor: pointer; padding: 0 4px; }
 .conv-name { font-size: 16px; font-weight: 600; }
+.conv-name.is-client { color: var(--accent); cursor: pointer; }
+.conv-name.is-client::after { content: " \203A"; }
+.inbox-tabs { display: flex; gap: 6px; margin-top: 8px; }
+.inbox-tab { flex: 1; font-family: 'DM Sans', sans-serif; font-size: 14px; font-weight: 700; padding: 8px; border-radius: 10px; border: 1px solid var(--border); background: var(--surface2); color: var(--muted); cursor: pointer; }
+.inbox-tab.active { background: #2A2840; border-color: #2A2840; color: #fff; }
+.conv-unread-btn { background: none; border: 1px solid rgba(42,40,64,0.22); color: var(--text); font-family: 'DM Sans', sans-serif; font-size: 12px; font-weight: 600; padding: 6px 10px; border-radius: 20px; cursor: pointer; margin-left: 6px; white-space: nowrap; }
 .conv-number { font-size: 12px; color: var(--muted); }
 .conv-messages {
   flex: 1 1 auto; min-height: 0;
@@ -5574,6 +5580,10 @@ body:has(#pentaPreviewChip) #staff-panel { padding-top: calc(48px + env(safe-are
       </div>
       <button onclick="openNewTextComposer()" style="width:100%;margin-top:8px;background:var(--accent);border:none;color:#fff;font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;padding:9px;border-radius:10px;cursor:pointer">✎ New text</button>
       <button onclick="PentaClaireDrafts.draftNow(this)" style="width:100%;margin-top:6px;background:#fff;border:1px solid var(--accent);color:var(--accent);font-family:'DM Sans',sans-serif;font-size:13px;font-weight:700;padding:9px;border-radius:10px;cursor:pointer">✨ Claire: draft replies</button>
+      <div class="inbox-tabs" role="tablist">
+        <button type="button" id="inbox-tab-all" class="inbox-tab active" role="tab" onclick="setInboxFilter('all')">All</button>
+        <button type="button" id="inbox-tab-unread" class="inbox-tab" role="tab" onclick="setInboxFilter('unread')">Unread <span id="inbox-unread-count"></span></button>
+      </div>
     </div>
     <div id="claire-drafts"></div>
     <div id="inbox-list"></div>
@@ -5585,6 +5595,7 @@ body:has(#pentaPreviewChip) #staff-panel { padding-top: calc(48px + env(safe-are
         <div class="conv-name" id="conv-name"></div>
         <div class="conv-number" id="conv-number"></div>
       </div>
+      <button type="button" id="conv-unread-btn" class="conv-unread-btn" onclick="markConversationUnread()">Mark unread</button>
       <div id="conv-add-client-btn" style="display:none">
         <button onclick="addClientFromConversation()" style="background:var(--accent);border:none;color:#fff;font-family:'DM Sans',sans-serif;font-size:12px;font-weight:600;padding:6px 12px;border-radius:20px;cursor:pointer;white-space:nowrap">+ Add Client</button>
       </div>
@@ -10981,12 +10992,12 @@ async function _loadInboxViaEdge(monthsBack) {
 // ─── _markReadViaEdge(messageId) — replaces browser PUT to RC ──────
 // Wraps the rc-mark-read Edge Function. Fire-and-forget; failures are
 // non-critical (worst case: thread shows as unread next time).
-async function _markReadViaEdge(messageId) {
+async function _markReadViaEdge(messageId, readStatus) {
   var sb = window.supabaseClient || (window.PentaAuth && window.PentaAuth.client);
   if (!sb || !messageId) return;
   try {
     var res = await sb.functions.invoke('rc-mark-read', {
-      body: { message_id: String(messageId) }
+      body: { message_id: String(messageId), read_status: readStatus === 'Unread' ? 'Unread' : 'Read' }
     });
     if (res.error) console.warn('[rc-mark-read] error', res.error, res.data);
   } catch (e) {
@@ -52724,17 +52735,45 @@ function filterInbox(query) {
   });
 }
 
+// su01: iPhone-style list. Newest message first whether read or not;
+// the Unread tab only filters, it never re-orders.
+var _inboxFilter = 'all';
+function _threadLastTime(t) {
+  var mx = 0;
+  (t.messages || []).forEach(function(m) { var v = new Date(m.creationTime).getTime(); if (v > mx) mx = v; });
+  return mx;
+}
+function setInboxFilter(f) {
+  _inboxFilter = f === 'unread' ? 'unread' : 'all';
+  ['all', 'unread'].forEach(function(k) {
+    var b = document.getElementById('inbox-tab-' + k);
+    if (b) { b.classList.toggle('active', k === _inboxFilter); b.setAttribute('aria-selected', k === _inboxFilter ? 'true' : 'false'); }
+  });
+  renderInbox();
+  try { var q = document.getElementById('inbox-search'); if (q && q.value) filterInbox(q.value); } catch (e) {}
+}
+window.setInboxFilter = setInboxFilter;
+
 function renderInbox() {
   const list = document.getElementById('inbox-list');
   if (!list) return;
-  
+  rcConversations.sort((a, b) => _threadLastTime(b) - _threadLastTime(a));
+  const unreadThreads = rcConversations.filter(t => t.unread > 0).length;
+  const cnt = document.getElementById('inbox-unread-count');
+  if (cnt) cnt.textContent = unreadThreads ? '(' + unreadThreads + ')' : '';
+
   if (rcConversations.length === 0) {
     list.innerHTML = '<div style="padding:40px 20px;text-align:center;color:var(--muted)">No SMS messages yet</div>';
+    return;
+  }
+  if (_inboxFilter === 'unread' && !unreadThreads) {
+    list.innerHTML = '<div style="padding:40px 20px;text-align:center;color:var(--muted)">No unread messages</div>';
     return;
   }
 
   // Match phone numbers to clients
   list.innerHTML = rcConversations.map((thread, i) => {
+    if (_inboxFilter === 'unread' && !(thread.unread > 0)) return '';
     const client = matchClientByPhone(thread.phone);
     const displayName = client ? client.fn + ' ' + client.ln : thread.name || thread.phone;
     const clientBadge = client ? '<span style="font-size:10px;background:rgba(79,142,247,0.15);color:var(--accent);border-radius:4px;padding:1px 5px;margin-left:6px;font-weight:600">CLIENT</span>' : '';
@@ -52973,7 +53012,14 @@ async function openConversation(idx) {
   
   document.getElementById('rc-inbox-section').style.display = 'none';
   document.getElementById('rc-conv-section').style.display = 'flex';
-  document.getElementById('conv-name').textContent = client ? client.fn + ' ' + client.ln : (currentConv.name || currentConv.phone);
+  const nameEl = document.getElementById('conv-name');
+  nameEl.textContent = client ? client.fn + ' ' + client.ln : (currentConv.name || currentConv.phone);
+  // su01: tap the client's name to open their card in Clients.
+  nameEl.classList.toggle('is-client', !!client);
+  nameEl.onclick = client ? function() { openClientFromSms(client.id); } : null;
+  if (client) { nameEl.setAttribute('role', 'button'); nameEl.setAttribute('title', 'Open client'); } else { nameEl.removeAttribute('role'); nameEl.removeAttribute('title'); }
+  const unreadBtn = document.getElementById('conv-unread-btn');
+  if (unreadBtn) unreadBtn.style.display = currentConv.messages.some(m => m.direction === 'Inbound') ? '' : 'none';
   document.getElementById('conv-number').textContent = client ? currentConv.phone : '';
   // Show "Add as Client" button only for unknown numbers
   const addBtn = document.getElementById('conv-add-client-btn');
@@ -53022,7 +53068,44 @@ function showInbox() {
   document.getElementById('rc-inbox-section').style.display = 'block';
   currentConv = null;
   document.getElementById('draft-text').value = '';
+  try { renderInbox(); var q = document.getElementById('inbox-search'); if (q && q.value) filterInbox(q.value); } catch (e) {}
 }
+
+// su01: put the conversation back to unread (here and in RingCentral):
+// its newest text from the client is marked unread, then back to the list.
+function markConversationUnread() {
+  if (!currentConv) return;
+  var inbound = currentConv.messages.filter(function(m) { return m.direction === 'Inbound'; })
+    .sort(function(a, b) { return new Date(b.creationTime) - new Date(a.creationTime); });
+  if (!inbound.length) return;
+  inbound[0].readStatus = 'Unread';
+  currentConv.unread = currentConv.messages.filter(function(m) { return m.direction === 'Inbound' && m.readStatus === 'Unread'; }).length;
+  _markReadViaEdge(inbound[0].id, 'Unread');
+  try { updateNavBadge(); } catch (e) {}
+  showInbox();
+}
+window.markConversationUnread = markConversationUnread;
+
+// su01: open a texting client's card in Clients.
+function openClientFromSms(clientId) {
+  var c = PentaClients.getClient(clientId);
+  if (!c) return;
+  try { showInbox(); } catch (e) {}
+  showTab('clients');
+  try { if (typeof showClientsSubview === 'function') showClientsSubview(); } catch (e) {}
+  var name = ((c.fn || '') + ' ' + (c.ln || '')).trim();
+  var se = document.getElementById('search');
+  if (se) se.value = name;
+  searchVal = name;
+  expandedId = c.id;
+  applyFilters();
+  try { render(true); } catch (e) {}
+  requestAnimationFrame(function() {
+    var card = document.querySelector('.client-card[data-id="' + String(c.id).replace(/"/g, '') + '"]');
+    if (card) card.scrollIntoView({ block: 'start' });
+  });
+}
+window.openClientFromSms = openClientFromSms;
 
 // Sprint 4.2.B Section 5 — resolve business name from auth/cache for AI prompts.
 // Used by generateAIDraft (Claire SMS-drafter) + contentGenerateCaption +
