@@ -462,7 +462,7 @@ window.PentaClientImport = (function() {
   }
 
   return { open: open, close: close, picked: picked, read: read, review: review, toggle: toggle, pickAll: pickAll, save: save,
-    loadAdmin: loadAdmin, undo: undo,
+    loadAdmin: loadAdmin, undo: undo, readFile: _readFile,
     // exposed for tests
     _t: { chunkText: chunkText, keysOf: keysOf, mergeClients: mergeClients, matchExisting: matchExisting, fillsFor: fillsFor, rowFor: rowFor, pageText: _pageText,
       setRows: function(r, n) { _rows = r; _notes = n || []; } } };
