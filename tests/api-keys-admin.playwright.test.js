@@ -68,7 +68,7 @@ function ok(label, cond, extra) { if (cond) { n++; console.log('  ok  ' + label)
     window.getCurrentAppRole = function() { return window.__role; };
     window._toastSimple = function(m, k) { (window.__toasts = window.__toasts || []).push([k, m]); };
   });
-  const open = async () => { await page.evaluate(() => openAdminScreen()); await page.waitForTimeout(250); };
+  const open = async () => { await page.evaluate(() => { openAdminScreen(); PentaSettingsTabs.show('connect'); }); await page.waitForTimeout(250); };
   const visible = (sel) => page.evaluate((s) => { var e = document.querySelector(s); return !!e && getComputedStyle(e).display !== 'none' && !e.closest('.penta-plan-off'); }, sel);
   await page.evaluate(() => { window.clipboardText = null; Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: function(t) { window.clipboardText = t; return Promise.resolve(); } } }); });
 

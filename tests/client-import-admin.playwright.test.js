@@ -120,7 +120,7 @@ fs.writeFileSync(f2, 'Customer,Note\nAnn Example,Alarm code 4521 side door\nDee 
     window._toastSimple = function(m, k) { (window.__toasts = window.__toasts || []).push([k, m]); };
   });
 
-  await page.evaluate(() => openAdminScreen()); await page.waitForTimeout(250);
+  await page.evaluate(() => { openAdminScreen(); PentaSettingsTabs.show('onboard'); }); await page.waitForTimeout(250);
   ok('Import clients section in Admin', await page.evaluate(() => !!document.getElementById('admin-client-import-open') && /No imports yet/.test(document.getElementById('admin-client-import-body').innerText)));
   await page.click('#admin-client-import-open');
   ok('opens the picker', await page.isVisible('#client-import-overlay') && /never saved/.test(await page.innerText('#client-import-overlay')));

@@ -104,7 +104,7 @@ const NOW = new Date('2026-12-18T15:00:00Z'); // 10 AM New York
     window.PentaClaireDrafts = { load: function() {} };
     // pl01: the MaidsCore tab is only on the Maids plan.
     if (window.PentaPlan) PentaPlan._set('maids');
-    openAdminScreen();
+    openAdminScreen(); PentaSettingsTabs.show('connect');
   });
   await page.waitForTimeout(300);
 
