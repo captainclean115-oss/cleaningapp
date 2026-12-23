@@ -220,8 +220,8 @@ $mig$;
   INSERT INTO users (business_id, auth_user_id, email, first_name, last_name, role) VALUES
     (ba, oa, 'hb-oa@example.invalid', 'O', 'A', 'owner'), (ba, ea, 'hb-ea@example.invalid', 'E', 'A', 'employee'),
     (bb, ob, 'hb-ob@example.invalid', 'O', 'B', 'owner'), (bb, eb, 'hb-eb@example.invalid', 'E', 'B', 'employee');
-  INSERT INTO employees (business_id, auth_user_id, first_name, last_name, status) VALUES (ba, ea, 'Emp', 'A', 'active') RETURNING id INTO empa;
-  INSERT INTO employees (business_id, auth_user_id, first_name, last_name, status) VALUES (bb, eb, 'Emp', 'B', 'active') RETURNING id INTO empb;
+  INSERT INTO employees (business_id, auth_user_id, first_name, last_name, email, status) VALUES (ba, ea, 'Emp', 'A', 'hb-ea@example.invalid', 'active') RETURNING id INTO empa;
+  INSERT INTO employees (business_id, auth_user_id, first_name, last_name, email, status) VALUES (bb, eb, 'Emp', 'B', 'hb-eb@example.invalid', 'active') RETURNING id INTO empb;
 
   -- Publishing
   PERFORM set_config('request.jwt.claims', json_build_object('sub', oa, 'role', 'authenticated')::text, true); SET LOCAL ROLE authenticated;
