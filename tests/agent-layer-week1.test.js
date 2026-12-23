@@ -84,7 +84,8 @@ function check(name, ok) { console.log((ok ? 'PASS ' : 'FAIL ') + name); if (!ok
   const drafts = html.slice(html.indexOf('window.PentaClaireDrafts'), html.indexOf('// ─── _loadInboxViaEdge()'));
   check('drafts UI sends only after approve_agent_message, through _sendSMS',
     drafts.indexOf("rpc('approve_agent_message'") > 0 && drafts.indexOf('_sendSMS(') > drafts.indexOf("rpc('approve_agent_message'"));
-  check('drafts UI escapes draft text', /_esc\(p\.message_text/.test(drafts) && /_esc\(a\.summary\)/.test(drafts));
+  // cd02: drafts now fill the conversation's reply box as a plain value, never as HTML.
+  check('drafts UI never puts draft text in HTML', !/innerHTML[^;]*message_text/.test(drafts) && /ta\.value = \(cdraft\.payload && cdraft\.payload\.message_text\) \|\| ''/.test(html));
   check('conversation overlay is opaque', /#rc-conv-section, #staff-conv-section \{[^}]*background: #FFFFFF !important/.test(html));
 
   console.log(fails ? `\n${fails} FAILED` : '\nall passed');

@@ -5602,9 +5602,10 @@ body:has(#pentaPreviewChip) #staff-panel { padding-top: calc(48px + env(safe-are
     </div>
     <div class="conv-messages" id="conv-messages"></div>
     <div class="draft-section">
-      <div class="draft-label">✨ AI Draft</div>
+      <div class="draft-label" id="draft-label">✨ AI Draft</div>
       <textarea class="draft-textarea" id="draft-text" placeholder="AI will draft a reply..."></textarea>
       <div class="draft-actions">
+        <button class="draft-btn discard" id="draft-reject-btn" style="display:none" onclick="rejectClaireDraftInThread()">Reject</button>
         <button class="draft-btn regen" onclick="regenerateDraft()">↺ Redraft</button>
         <button class="draft-btn send" onclick="sendReply()">Send ↗</button>
       </div>
@@ -10838,27 +10839,17 @@ window.PentaClaireDrafts = (function() {
     return '';
   }
 
+  // cd02: drafts show inside their conversation (and as a tag in the
+  // list), not as cards above the inbox.
+  function _last10(p) { return String(p || '').replace(/\D/g, '').slice(-10); }
+  function draftFor(phone) {
+    var d = _last10(phone); if (!d) return null;
+    for (var i = 0; i < _drafts.length; i++) { if (_last10((_drafts[i].payload || {}).to_phone) === d) return _drafts[i]; }
+    return null;
+  }
   function render() {
-    var el = _el(); if (!el) return;
-    var head = '<div style="display:flex;align-items:center;justify-content:space-between;margin:4px 12px 8px">'
-      + '<div style="font-size:12px;font-weight:700;color:var(--muted);text-transform:uppercase;letter-spacing:.06em">✨ Claire\'s drafts'
-      + (_drafts.length ? ' (' + _drafts.length + ')' : '') + '</div></div>';
-    if (!_drafts.length) { el.innerHTML = ''; return; }
-    var rows = _drafts.map(function(a) {
-      var p = a.payload || {};
-      var nm = _nameFor(p.to_phone);
-      return '<div class="claire-draft-card" data-id="' + _esc(a.id) + '" style="margin:0 12px 10px;background:#fff;border:1px solid var(--input-border);border-left:3px solid var(--accent);border-radius:var(--radius);padding:12px">'
-        + '<div style="font-size:15px;font-weight:600;color:var(--text)">' + _esc(nm || _fmtPhone(p.to_phone)) + '</div>'
-        + (nm ? '<div style="font-size:12px;color:var(--muted)">' + _esc(_fmtPhone(p.to_phone)) + '</div>' : '')
-        + '<div style="font-size:13px;color:var(--muted);margin:6px 0 8px;line-height:1.4">' + _esc(a.summary) + '</div>'
-        + '<textarea class="draft-textarea" id="cd-text-' + _esc(a.id) + '" style="height:96px">' + _esc(p.message_text || '') + '</textarea>'
-        + '<div class="draft-actions">'
-        + '<button class="draft-btn discard" onclick="PentaClaireDrafts.reject(\'' + _esc(a.id) + '\')">Reject</button>'
-        + '<button class="draft-btn regen" onclick="PentaClaireDrafts.openThread(\'' + _esc(p.to_phone) + '\')">View texts</button>'
-        + '<button class="draft-btn send" onclick="PentaClaireDrafts.approve(\'' + _esc(a.id) + '\')">Send ↗</button>'
-        + '</div></div>';
-    }).join('');
-    el.innerHTML = head + rows;
+    var el = _el(); if (el) el.innerHTML = '';
+    try { if (typeof renderInbox === 'function') renderInbox(); } catch (e) {}
   }
 
   async function load() {
@@ -10868,6 +10859,7 @@ window.PentaClaireDrafts = (function() {
       var res = await sb.from('agent_actions')
         .select('id, summary, payload, created_at')
         .eq('business_id', bid).eq('capability', 'outbound_sms').eq('status', 'pending_approval')
+        .gte('created_at', new Date(Date.now() - 2 * 86400000).toISOString())
         .order('created_at', { ascending: true }).limit(50);
       if (res.error) { console.warn('[ClaireDrafts] load failed', res.error); return; }
       _drafts = res.data || [];
@@ -10880,12 +10872,12 @@ window.PentaClaireDrafts = (function() {
     return h >= 22 || h < 9;
   }
 
-  async function approve(id) {
-    var sb = _sb(); if (!sb) return;
+  async function approve(id, givenText) {
+    var sb = _sb(); if (!sb) return false;
     var ta = document.getElementById('cd-text-' + id);
-    var text = ta ? ta.value.trim() : '';
-    if (!text) { _toast('The text is empty.', 'error'); return; }
-    if (_quietNow() && !confirm('It is outside texting hours (9 AM to 10 PM). Send anyway?')) return;
+    var text = String(givenText != null ? givenText : (ta ? ta.value : '')).trim();
+    if (!text) { _toast('The text is empty.', 'error'); return false; }
+    if (_quietNow() && !confirm('It is outside texting hours (9 AM to 10 PM). Send anyway?')) return false;
     var card = document.querySelector('.claire-draft-card[data-id="' + id + '"]');
     var btns = card ? card.querySelectorAll('button') : [];
     for (var i = 0; i < btns.length; i++) btns[i].disabled = true;
@@ -10893,7 +10885,7 @@ window.PentaClaireDrafts = (function() {
     if (ap.error) {
       _toast('Could not approve: ' + (ap.error.message || ap.error), 'error');
       for (var j = 0; j < btns.length; j++) btns[j].disabled = false;
-      return;
+      return false;
     }
     var ok = false, detail = '';
     try {
@@ -10907,14 +10899,16 @@ window.PentaClaireDrafts = (function() {
     _drafts = _drafts.filter(function(a) { return a.id !== id; });
     render();
     if (ok) { window._lastLoadInboxAt = 0; try { loadInbox(); } catch (e) {} }
+    return ok;
   }
 
   async function reject(id) {
     var sb = _sb(); if (!sb) return;
     var r = await sb.rpc('decide_agent_action', { p_action_id: id, p_decision: 'reject', p_note: null });
-    if (r.error) { _toast('Could not reject: ' + (r.error.message || r.error), 'error'); return; }
+    if (r.error) { _toast('Could not reject: ' + (r.error.message || r.error), 'error'); return false; }
     _drafts = _drafts.filter(function(a) { return a.id !== id; });
     render();
+    return true;
   }
 
   function openThread(phone) {
@@ -10939,7 +10933,7 @@ window.PentaClaireDrafts = (function() {
       var res = await sb.functions.invoke('penta-agents', { body: { op: 'draft_text_replies', days: 2 } });
       if (res.error) throw new Error((res.data && res.data.error) || res.error.message || 'failed');
       var n = (res.data && res.data.actions || []).filter(function(a) { return a.status === 'pending_approval'; }).length;
-      _toast(n ? ('Claire drafted ' + n + ' repl' + (n === 1 ? 'y' : 'ies') + '. Review them above the inbox.') : 'Claire found nothing new that needs a reply.', 'success');
+      _toast(n ? ('Claire drafted ' + n + ' repl' + (n === 1 ? 'y' : 'ies') + '. Look for the Draft tag in the list.') : 'Claire found nothing new that needs a reply.', 'success');
       await load();
     } catch (e) {
       _toast('Claire could not draft replies: ' + ((e && e.message) || e), 'error');
@@ -10949,7 +10943,8 @@ window.PentaClaireDrafts = (function() {
     }
   }
 
-  return { load: load, approve: approve, reject: reject, draftNow: draftNow, openThread: openThread, _render: render };
+  return { load: load, approve: approve, reject: reject, draftNow: draftNow, openThread: openThread, draftFor: draftFor, _render: render,
+    _set: function(list) { _drafts = list || []; render(); } };
 })();
 
 // ─── _loadInboxViaEdge() — replaces browser rcFetchAllPages chain ───
@@ -52777,6 +52772,7 @@ function renderInbox() {
     const client = matchClientByPhone(thread.phone);
     const displayName = client ? client.fn + ' ' + client.ln : thread.name || thread.phone;
     const clientBadge = client ? '<span style="font-size:10px;background:rgba(79,142,247,0.15);color:var(--accent);border-radius:4px;padding:1px 5px;margin-left:6px;font-weight:600">CLIENT</span>' : '';
+    const draftBadge = (window.PentaClaireDrafts && PentaClaireDrafts.draftFor && PentaClaireDrafts.draftFor(thread.phone)) ? '<span class="claire-draft-tag" style="font-size:10px;background:rgba(251,191,36,0.20);color:#92400e;border-radius:4px;padding:1px 5px;margin-left:6px;font-weight:700">✨ DRAFT</span>' : '';
     const lastMsg = thread.messages.sort((a,b) => new Date(b.creationTime) - new Date(a.creationTime))[0];
     const preview = lastMsg ? (lastMsg.subject || lastMsg.body || '(attachment)') : '';
     const timeStr = lastMsg ? formatMsgTime(lastMsg.creationTime) : '';
@@ -52784,7 +52780,7 @@ function renderInbox() {
     return `<div class="msg-thread-card${thread.unread > 0 ? ' unread' : ''}" onclick="openConversation(${i})">
       <div class="msg-thread-top">
         <div>
-          <span class="msg-thread-name">${escapeHtml(displayName)}${clientBadge}</span>
+          <span class="msg-thread-name">${escapeHtml(displayName)}${clientBadge}${draftBadge}</span>
           ${thread.unread > 0 ? `<span class="unread-badge">${thread.unread}</span>` : ''}
         </div>
         <span class="msg-thread-time">${escapeHtml(timeStr)}</span>
@@ -53056,6 +53052,11 @@ async function openConversation(idx) {
     updateNavBadge();
   }
 
+  // cd02: a waiting Claire draft fills the reply box; otherwise the
+  // usual AI draft is made.
+  const cdraft = (window.PentaClaireDrafts && PentaClaireDrafts.draftFor) ? PentaClaireDrafts.draftFor(currentConv.phone) : null;
+  _setClaireDraftInThread(cdraft);
+  if (cdraft) return;
   // Get last inbound message and generate AI draft
   const lastInbound = msgs.filter(m => m.direction === 'Inbound').pop();
   if (lastInbound) {
@@ -53063,11 +53064,38 @@ async function openConversation(idx) {
   }
 }
 
+function _setClaireDraftInThread(cdraft) {
+  const ta = document.getElementById('draft-text');
+  const label = document.getElementById('draft-label');
+  const rej = document.getElementById('draft-reject-btn');
+  if (cdraft) {
+    ta.value = (cdraft.payload && cdraft.payload.message_text) || '';
+    ta.dataset.claireId = cdraft.id;
+    if (label) label.textContent = "✨ Claire's draft · waiting for you";
+  } else {
+    delete ta.dataset.claireId;
+    if (label) label.textContent = '✨ AI Draft';
+  }
+  if (rej) rej.style.display = cdraft ? '' : 'none';
+}
+
+async function rejectClaireDraftInThread() {
+  const ta = document.getElementById('draft-text');
+  const id = ta && ta.dataset.claireId;
+  if (!id || !currentConv) return;
+  const ok = await PentaClaireDrafts.reject(id);
+  if (!ok) return;
+  _setClaireDraftInThread(null);
+  try { regenerateDraft(); } catch (e) {}
+}
+window.rejectClaireDraftInThread = rejectClaireDraftInThread;
+
 function showInbox() {
   document.getElementById('rc-conv-section').style.display = 'none';
   document.getElementById('rc-inbox-section').style.display = 'block';
   currentConv = null;
   document.getElementById('draft-text').value = '';
+  try { _setClaireDraftInThread(null); } catch (e) {}
   try { renderInbox(); var q = document.getElementById('inbox-search'); if (q && q.value) filterInbox(q.value); } catch (e) {}
 }
 
@@ -53255,21 +53283,32 @@ async function sendReply() {
   const text = document.getElementById('draft-text').value.trim();
   if (!text) { alert('Please type a message first.'); return; }
 
-  const sendBtn = document.querySelector('.draft-btn.send');
+  // cd02: this screen's Send (the staff chat's Send comes first in the page).
+  const sendBtn = document.querySelector('#rc-conv-section .draft-btn.send');
   sendBtn.textContent = 'Sending...';
   sendBtn.disabled = true;
 
   try {
-    // Inbound senders aren't always in clients/employees yet — allow
-    // unknown recipients on replies.
-    const res = await _sendSMS(currentConv.phone, text, { allowUnknown: true });
-    // Native SMS path navigates away; no DOM updates make sense.
-    if (res.kind === 'native') return;
+    // cd02: a Claire draft is sent through its approval (records who
+    // approved it and the final text; same STOP list + send checks).
+    const claireId = document.getElementById('draft-text').dataset.claireId;
+    let res = { kind: 'sent' };
+    if (claireId) {
+      const ok = await PentaClaireDrafts.approve(claireId, text);
+      if (!ok) { sendBtn.textContent = 'Send ↗'; sendBtn.disabled = false; return; }
+      _setClaireDraftInThread(null);
+    } else {
+      // Inbound senders aren't always in clients/employees yet — allow
+      // unknown recipients on replies.
+      res = await _sendSMS(currentConv.phone, text, { allowUnknown: true });
+      // Native SMS path navigates away; no DOM updates make sense.
+      if (res.kind === 'native') return;
+    }
     // Append bubble directly without full re-render
     const convEl = document.getElementById('conv-messages');
     const bubble = document.createElement('div');
     bubble.className = 'conv-bubble-wrap mine';
-    bubble.innerHTML = `<div class="conv-bubble mine">${text}</div><div class="conv-bubble-time">Just now</div>`;
+    bubble.innerHTML = `<div class="conv-bubble mine">${escapeHtml(text)}</div><div class="conv-bubble-time">Just now</div>`;
     convEl.appendChild(bubble);
     convEl.scrollTop = convEl.scrollHeight;
     document.getElementById('draft-text').value = '';
