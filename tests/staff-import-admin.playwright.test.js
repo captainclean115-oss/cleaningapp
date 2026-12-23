@@ -88,7 +88,7 @@ const BID = 'b0000000-0000-4000-8000-000000000001';
     };
     window.supabaseClient = {
       from: q,
-      functions: { invoke: function(name, opts) { db.calls.push([name, opts.body]); return Promise.resolve({ data: { staff: JSON.parse(JSON.stringify(answers[opts.body.file_name] || [])), codes_removed: opts.body.file_name === 'staff.csv' ? 1 : 0 }, error: null }); } },
+      functions: { invoke: function(name, opts) { if (name !== 'client-import') return Promise.resolve({ data: {}, error: null }); db.calls.push([name, opts.body]); return Promise.resolve({ data: { staff: JSON.parse(JSON.stringify(answers[opts.body.file_name] || [])), codes_removed: opts.body.file_name === 'staff.csv' ? 1 : 0 }, error: null }); } },
       rpc: function(name) { (db.rpcs = db.rpcs || []).push(name); return Promise.resolve({ data: null, error: null }); }
     };
     window.PentaTenant = Object.assign(window.PentaTenant || {}, { current: function() { return BID; } });
