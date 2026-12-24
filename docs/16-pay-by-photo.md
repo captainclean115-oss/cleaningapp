@@ -78,3 +78,19 @@ The function reads only the client, clean and business columns it needs
 
 Tests: `tests/read-payment-photo.test.js`, `tests/pay-by-photo.pg.test.js`,
 `tests/pay-by-photo.playwright.test.js`.
+
+## Where the photos are (pp03)
+
+Photos live in the private `payment-photos` storage bucket: crew photos under
+`<business>/<payment>/`, manager scans under `<business>/scan/`. Only people
+in that business can open them, through short-lived links.
+
+Scan checks has two tabs:
+
+- **Scans**: this session's results, plus every scan photo that isn't a
+  payment yet (screen closed, another phone, "no clean fits"). Each has
+  **Read again** (same photo back to Claire) and **Delete photo**. Unrecorded
+  scans are deleted by the server after 2 days.
+- **Recorded**: payments from the last 90 days, newest first: photo (tap to
+  open), client, amount, check #, clean date, and Recorded / To check /
+  Voided. Photos go after 90 days; the payment record stays.
