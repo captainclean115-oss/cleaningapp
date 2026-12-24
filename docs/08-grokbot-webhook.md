@@ -56,6 +56,8 @@ database. Key codes, gate codes, map location and pay are never sent.
 | `client.notes_changed` | only the notes changed | `client_before`, `client_after`, `new_note` |
 | `client.removed` | client removed in Penta | `client_before`, `client_after` |
 | `day.teams` | the teams for a day changed | `date`, `teams`, `out` |
+| `payment.received` | a client paid by check or cash and Claire matched the photo to the clean, or a manager approved it (migration 158) | `client`, `clean`, `payment` |
+| `payment.voided` | a payment already sent was voided in Penta | `client`, `clean`, `payment` (has `void_reason`) |
 | `test` | owner tapped "Send test" | nothing — no change needed |
 
 `clean_*`: `date`, `date_label`, `time`, `time_label`, `arrival_window`
@@ -102,6 +104,28 @@ database. Key codes, gate codes, map location and pay are never sent.
 `day.teams` is the whole day each time (not just what changed): make
 MaidsCore match it. `out` reasons: Vacation, Excused absence, Unexcused
 absence, No call / no show, Not scheduled, Off.
+
+### Payment (`payment.received`)
+
+Log the payment on the client in MaidsCore. `payment.checked_by` is
+`claire` (Claire read the photo and it matched the clean) or `manager`. No
+photo and no bank or account numbers are ever sent. Sent about 1 minute
+after it is recorded.
+
+```json
+{
+  "id": "9b0c…", "event": "payment.received", "business": "Made Up Maids",
+  "changed_by": "Cam Crew", "changed_at": "2026-12-23T15:02:11Z",
+  "summary": "Payment received: $180.00 check #1042 from Jane Sample for the clean on Wed Dec 23, 2026 (read and matched by Claire). Please log it in MaidsCore.",
+  "client": { "customer_number": "C100", "name": "Jane Sample", "...": "..." },
+  "clean": { "date": "2026-12-23", "date_label": "Wed Dec 23, 2026", "time_label": "9:00 AM", "team": "B1" },
+  "payment": { "amount": 180, "method": "check", "check_number": "1042", "check_date": "2026-12-23",
+               "received_at": "2026-12-23T15:01:02Z", "checked_by": "claire" }
+}
+```
+
+`payment.voided` has the same fields plus `payment.void_reason`: remove
+that payment in MaidsCore.
 
 ## MaidsCore rules for Grokbot
 
