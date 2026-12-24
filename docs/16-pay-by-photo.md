@@ -21,7 +21,8 @@ Shown in English, Spanish, Portuguese or Cape Verdean Creole.
 
 **Scan checks**: take a photo of each check, one at a time. Claire reads
 the name and the amount, finds the client and the clean (unpaid cleans from
-the last 45 days, up to tomorrow), and records it exactly like a crew photo.
+the last 45 days, up to tomorrow; the one dated closest to the check, since a
+check is often written a few days before or after the clean), and records it exactly like a crew photo.
 If she can't tell which clean, she lists the likely ones to tap. If the crew
 already logged that check, the new photo is thrown away. The subtitle
 ("3 to check ›") opens Open Items > Payments. Owners can turn the tile
@@ -71,6 +72,9 @@ Approved payments go to MaidsCore. Voiding one already sent sends
   function tidies up to 100 of these for the business.
 - Claire is told never to read out routing or account numbers, and there is
   no place to store them.
+
+The function reads only the client, clean and business columns it needs
+(migration 159; this project gives the server no table access by default).
 
 Tests: `tests/read-payment-photo.test.js`, `tests/pay-by-photo.pg.test.js`,
 `tests/pay-by-photo.playwright.test.js`.

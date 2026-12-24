@@ -83,9 +83,19 @@ const DIR = path.join(__dirname, '..', 'supabase', 'functions', 'read-payment-ph
   ok('only one client fits the name but amount differs -> their latest past clean (then flagged)', p.pick && p.pick.job.id === 'j3' && m.decide(check({ payer_name: 'Lee Sample', amount: 175 }), { price: 180, firstName: 'Lee', lastName: 'Sample', today: TODAY }).status === 'needs_review');
   ok('cleans more than a day ahead are never picked', !m.pickClean(check({ payer_name: 'Lee Sample' }), clients, jobs, TODAY).candidates.concat([m.pickClean(check({ payer_name: 'Lee Sample' }), clients, jobs, TODAY).pick]).some((x) => x && x.job.id === 'j4'));
   p = m.pickClean(check({ payer_name: 'Nobody Known' }), clients, jobs, TODAY);
-  ok('name not found -> recent cleans for that amount to choose from', !p.pick && p.candidates.map((c) => c.job.id).join() === 'j3,j1', JSON.stringify(p.candidates.map((c) => c.job.id)));
+  ok('name not found -> recent cleans for that amount to choose from', !p.pick && p.candidates.map((c) => c.job.id).join() === 'j3,j1,j0', JSON.stringify(p.candidates.map((c) => c.job.id)));
   p = m.pickClean(check(), clients, jobs.map((j) => j.id === 'j1' ? Object.assign({}, j, { paid: true }) : j), TODAY);
   ok('a clean already paid is skipped', p.pick && p.pick.job.id === 'j0');
+  // pp03: the check date picks the clean, even when it's a few days off.
+  const biweekly = [
+    { id: 'b1', client_id: 'E1', date: '2026-12-17', time: '09:00', price: 180, paid: false },
+    { id: 'b2', client_id: 'E1', date: '2026-12-03', time: '09:00', price: 180, paid: false },
+    { id: 'b3', client_id: 'E1', date: '2026-11-19', time: '09:00', price: 180, paid: false },
+  ];
+  ok('check dated 2 days after a clean -> that clean, not the newest', m.pickClean(check({ check_date: '2026-12-05' }), clients, biweekly, TODAY).pick.job.id === 'b2');
+  ok('check dated a few days before a clean -> that clean', m.pickClean(check({ check_date: '2026-11-16' }), clients, biweekly, TODAY).pick.job.id === 'b3');
+  ok('amount off for the one client the name fits -> clean closest to the check date (then flagged)', m.pickClean(check({ check_date: '2026-12-15', amount: 175 }), clients, biweekly, TODAY).pick.job.id === 'b1');
+  ok('post-dated check -> falls back to the newest past clean', m.pickClean(check({ check_date: '2027-01-20' }), clients, biweekly, TODAY).pick.job.id === 'b1');
   ok('cash on a scan -> list (no name to go on)', !m.pickClean(cash(), clients, jobs, TODAY).pick);
 
   // duplicates
@@ -113,6 +123,16 @@ const DIR = path.join(__dirname, '..', 'supabase', 'functions', 'read-payment-ph
   ok('photo is never logged', !/console\.(log|error)\([^)]*(b64|bytes|data:)/.test(fn));
   ok('model reads with structured output', /format: \{ type: "json_schema", schema: READ_SCHEMA \}/.test(fn) && /type: "image"/.test(fn));
   const mig = fs.readFileSync(path.join(__dirname, '..', 'migrations', '052_payments_phase_c.sql'), 'utf8');
+  const g = fs.readFileSync(path.join(__dirname, '..', 'migrations', '159_pay_photo_service_role.sql'), 'utf8');
+  ok('159: the function may read only the client / clean columns it uses', /GRANT SELECT \(id, business_id, external_id, first_name, last_name, deleted_at\) ON public\.clients TO service_role/.test(g)
+    && /GRANT SELECT \(id, business_id, client_id, date, time, price, status\) ON public\.jobs TO service_role/.test(g)
+    && /GRANT SELECT, INSERT, UPDATE, DELETE ON public\.payments TO service_role/.test(g) && !/authenticated|anon/.test(g.replace(/^--.*$/mg, '')));
+  ok('every column the function reads from clients / jobs / businesses is granted', (() => {
+    const cols = { clients: [], jobs: [], businesses: [] };
+    for (const mm of fn.matchAll(/\.from\("(clients|jobs|businesses)"\)\.select\("([^"]+)"\)/g)) cols[mm[1]].push(...mm[2].split(',').map((x) => x.trim()));
+    const granted = (t) => (g.match(new RegExp('GRANT SELECT \\(([^)]+)\\) ON public\\.' + t)) || [, ''])[1].split(',').map((x) => x.trim());
+    return Object.keys(cols).every((t) => cols[t].every((c) => granted(t).includes(c)));
+  })());
   ok('payments keep photos 90 days (photo_expires_at)', /photo_expires_at[^,]*90 days/.test(mig));
 
   console.log(`\n${n} passed, ${bad} failed`);

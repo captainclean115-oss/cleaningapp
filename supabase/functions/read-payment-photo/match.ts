@@ -161,18 +161,20 @@ export function pickClean(r: PhotoRead, clients: ClientLite[], jobs: JobLite[], 
     const best = Math.max(0, ...scored.map((x) => x.s));
     named = scored.filter((x) => x.s === best).map((x) => x.c);
   }
+  // The check is usually dated on or near the day of the clean, but not
+  // always the same day: closest to the check date first, then newest.
+  const ref = r.check_date && daysBetween(r.check_date, today) <= 1 ? r.check_date : today;
+  const closest = (list: JobLite[]) => list.slice().sort((a, b) =>
+    Math.abs(daysBetween(a.date, ref)) - Math.abs(daysBetween(b.date, ref)) || newestFirst(a, b));
   if (named.length) {
     const ids = new Set(named.map((c) => c.external_id));
-    const theirs = open.filter((j) => ids.has(j.client_id));
+    const theirs = closest(open.filter((j) => ids.has(j.client_id)));
     const priced = theirs.filter((j) => sameMoney(j.price, r.amount));
     if (priced.length && new Set(priced.map((j) => j.client_id)).size === 1) return { pick: asPick(priced[0]), candidates: [] };
-    if (named.length === 1 && theirs.length) {
-      const past = theirs.filter((j) => daysBetween(j.date, today) <= 0);
-      return { pick: asPick(past[0] || theirs[0]), candidates: [] };
-    }
+    if (named.length === 1 && theirs.length) return { pick: asPick(theirs[0]), candidates: [] };
     return { pick: null, candidates: (priced.length ? priced : theirs).slice(0, 6).map(asPick) };
   }
-  const near = open.filter((j) => sameMoney(j.price, r.amount) && daysBetween(j.date, today) >= -14);
+  const near = closest(open.filter((j) => sameMoney(j.price, r.amount) && Math.abs(daysBetween(j.date, ref)) <= 14));
   return { pick: null, candidates: near.slice(0, 6).map(asPick) };
 }
 
