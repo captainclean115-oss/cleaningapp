@@ -16048,16 +16048,19 @@ window.PentaPayments = (function() {
     (used.data || []).forEach(function(p){ taken[p.photo_path] = 1; });
     return files.filter(function(f){ return !taken[f.path]; });
   }
-  // pp05: a client's cleans from the last 45 days up to tomorrow, newest first.
+  // pp05: a client's cleans from the last 45 days up to 2 months ahead (pp09: paid ahead), newest first.
   async function cleansFor(clientExtId) {
     var sb = _sb(); var bid = _bid(); if (!sb || !bid || !clientExtId) return [];
     var d = function(n){ return new Date(Date.now() + n * 86400000).toISOString().slice(0, 10); };
     var res = await sb.from('jobs').select('id, date, time, price, status').eq('business_id', bid).eq('client_id', clientExtId)
-      .gte('date', d(-45)).lte('date', d(1)).order('date', { ascending: false }).limit(30);
+      .gte('date', d(-45)).lte('date', d(62)).order('date', { ascending: false }).limit(40);
     if (res.error) { console.warn('[PentaPayments] cleansFor error', res.error); return []; }
     return (res.data || []).filter(function(j){ return j.status !== 'cancelled'; });
   }
-  async function moveTo(paymentId, jobId) { return readPhoto({ payment_id: paymentId, job_id: jobId }); }
+  async function moveTo(paymentId, jobId) {
+    var ids = Array.isArray(jobId) ? jobId : String(jobId || '').split(',').filter(Boolean);
+    return readPhoto(ids.length > 1 ? { payment_id: paymentId, job_ids: ids } : { payment_id: paymentId, job_id: ids[0] });
+  }
   async function removeScan(path) {
     var sb = _sb(); var bid = _bid(); if (!sb || !bid) throw new Error('No connection');
     if (String(path).indexOf(bid + '/scan/') !== 0) throw new Error('Not a scan photo');
@@ -61178,9 +61181,27 @@ function _ppBatchSheet() {
     + a.map(function(x){ return '<div class="pp-tape-line" style="display:flex;justify-content:space-between;gap:10px;padding:7px 0;border-bottom:1px solid #eee"><span style="color:#444;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + _ppEsc(x.who || 'Check') + (x.num ? ' · #' + _ppEsc(x.num) : '') + '</span><span style="font-variant-numeric:tabular-nums">' + _ppMoney(x.amount) + '</span></div>'; }).join('')
     + '</div>'
     + '<div style="display:flex;justify-content:space-between;padding:12px 0 14px;font-size:18px;font-weight:800"><span>' + a.length + (a.length === 1 ? ' check' : ' checks') + '</span><span id="pp-batch-sum" style="font-variant-numeric:tabular-nums">' + _ppMoney(_ppBatchSum(a)) + '</span></div>'
+    + '<div id="pp-batch-today" style="font-size:13px;color:#6b6b76;margin:-6px 0 12px">Checking today\'s total…</div>'
     + '<button id="pp-batch-clear" onclick="_ppBatchClear()" style="width:100%;padding:13px;border-radius:12px;border:1px solid #e5e5ea;background:#f7f7fa;color:#dc2626;font:700 15px DM Sans,sans-serif;cursor:pointer;margin-bottom:6px">Start over (new batch)</button>'
     + '<button onclick="_ppCloseSheet()" style="width:100%;padding:13px;border-radius:12px;border:none;background:#2A2840;color:#fff;font:700 15px DM Sans,sans-serif;cursor:pointer">Done</button>');
+  _ppBatchToday();
 }
+// pp09: what's recorded today on any phone (the server), to match against the
+// bank deposit. The batch above only counts checks scanned on this phone
+// since "Start over".
+async function _ppBatchToday() {
+  var el = document.getElementById('pp-batch-today'); if (!el) return;
+  var rows = [];
+  try { rows = await window.PentaPayments.listRecorded(2); } catch (e) {}
+  var day = new Date().toDateString();
+  rows = (rows || []).filter(function(r){ return !r.voided && r.created_at && new Date(r.created_at).toDateString() === day; });
+  var sum = Math.round(rows.reduce(function(t, r){ return t + (Number(r.amount) || 0); }, 0) * 100) / 100;
+  el = document.getElementById('pp-batch-today'); if (!el) return;
+  var batch = _ppBatchSum(_ppBatchLoad());
+  el.innerHTML = 'All recorded today (any phone): <b style="color:#1A1A1A">' + rows.length + (rows.length === 1 ? ' payment · ' : ' payments · ') + _ppMoney(sum) + '</b>'
+    + (Math.abs(sum - batch) >= 0.005 ? '<br>That\'s ' + _ppMoney(Math.abs(Math.round((sum - batch) * 100) / 100)) + (sum > batch ? ' more' : ' less') + ' than this batch. Check the Recorded tab.' : '');
+}
+window._ppBatchToday = _ppBatchToday;
 function _ppBatchClear() {
   if (!confirm('Start a new batch? This only clears the total. The payments stay recorded.')) return;
   _ppBatchSave([]);
@@ -61195,7 +61216,8 @@ async function _ppRunScan(item, file, jobId) {
       item.path = await window.PentaPayments.scanUpload(small || file);
     }
     var body = { photo_path: item.path };
-    if (jobId) body.job_id = jobId;
+    var ids = String(jobId || '').split(',').filter(Boolean);
+    if (ids.length > 1) body.job_ids = ids; else if (ids.length) body.job_id = ids[0];
     _ppScanStep('Claire is reading it…');
     item.state = 'reading'; _ppRenderScans();
     item.res = await window.PentaPayments.readPhoto(body);
@@ -61253,8 +61275,9 @@ function _ppScanCardHtml(it) {
     head = 'Which clean is this for?'; color = '#2A2840';
     var c = r.candidates || [];
     extra = (c.length ? c.map(function(k){
-      return '<button class="ps-pick" onclick="_ppPickClean(\'' + _ppEsc(it.id) + '\',\'' + _ppEsc(k.job_id) + '\')" style="display:block;width:100%;text-align:left;margin-top:6px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font:600 13px DM Sans,sans-serif;cursor:pointer">'
-        + _ppEsc(k.client_name) + ' · ' + _ppEsc(k.date_label) + (k.price != null ? ' · ' + _ppMoney(k.price) : '') + '</button>';
+      var ids = (k.job_ids && k.job_ids.length ? k.job_ids : [k.job_id]).join(',');
+      return '<button class="ps-pick" data-cleans="' + (k.cleans || 1) + '" onclick="_ppPickClean(\'' + _ppEsc(it.id) + '\',\'' + _ppEsc(ids) + '\')" style="display:block;width:100%;text-align:left;margin-top:6px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font:600 13px DM Sans,sans-serif;cursor:pointer">'
+        + _ppEsc(k.client_name) + ' · ' + _ppEsc(k.date_label) + ((k.cleans || 1) > 1 ? ' · ' + k.cleans + ' cleans' : '') + (k.price != null ? ' · ' + _ppMoney(k.price) : '') + '</button>';
     }).join('') : '<div style="font-size:12px;color:var(--muted);margin-top:4px">Claire found no clean that fits.</div>')
       + _ppScanButtons(it);
   }
@@ -61376,12 +61399,51 @@ async function _ppPickOtherClean(id, clientExt, clientName) {
   try { jobs = await window.PentaPayments.cleansFor(ext); } catch (e) {}
   var box = document.getElementById('pp-clean-list'); if (!box) return;
   var name = clientName || m.clientName || '';
+  _ppCleanPick = { id: id, jobs: jobs, picked: {} };
+  var today = new Date().toISOString().slice(0, 10);
   box.innerHTML = (name ? '<div style="margin-bottom:8px">' + _ppEsc(name) + '</div>' : '')
     + (jobs.length ? jobs.map(function(j){
       var d = new Date(j.date + 'T12:00:00').toLocaleDateString([], { weekday: 'short', month: 'short', day: 'numeric' });
-      return _ppSheetBtn(d + (j.price != null ? ' · ' + _ppMoney(j.price) : ''), j.id === m.jobId ? 'The clean it\'s on now' : '', '_ppMoveTo(\'' + _ppEsc(id) + '\',\'' + _ppEsc(j.id) + '\')');
-    }).join('') : '<div style="padding:8px 0 12px">No cleans in the last 45 days.</div>');
+      var sub = j.id === m.jobId ? 'The clean it\'s on now' : (j.date > today ? 'Coming up' : '');
+      return _ppSheetBtn(d + (j.price != null ? ' · ' + _ppMoney(j.price) : ''), sub, '_ppCleanTap(\'' + _ppEsc(j.id) + '\')').replace('class="pp-opt"', 'class="pp-opt" data-job="' + _ppEsc(j.id) + '"');
+    }).join('')
+      + '<button id="pp-several" onclick="_ppSeveralMode()" style="width:100%;padding:11px;border-radius:12px;border:1px dashed #c7c7cc;background:#fff;color:#2A2840;font:700 14px DM Sans,sans-serif;cursor:pointer;margin-bottom:8px">Pays more than one clean? Tick them</button>'
+      + '<button id="pp-several-go" onclick="_ppSeveralGo()" style="display:none;width:100%;padding:13px;border-radius:12px;border:none;background:#15803d;color:#fff;font:700 15px DM Sans,sans-serif;cursor:pointer;margin-bottom:8px"></button>'
+    : '<div style="padding:8px 0 12px">No cleans from the last 45 days to 2 months ahead.</div>');
 }
+// pp09: one check for several cleans (a month paid ahead).
+var _ppCleanPick = null;
+function _ppCleanTap(jobId) {
+  var p = _ppCleanPick; if (!p) return;
+  if (!p.several) { _ppMoveTo(p.id, jobId); return; }
+  if (p.picked[jobId]) delete p.picked[jobId]; else p.picked[jobId] = 1;
+  document.querySelectorAll('#pp-clean-list .pp-opt[data-job]').forEach(function(b){
+    var on = !!p.picked[b.dataset.job];
+    b.style.borderColor = on ? '#15803d' : '#e5e5ea'; b.style.background = on ? '#ecfdf3' : '#f7f7fa';
+    b.dataset.on = on ? '1' : '';
+  });
+  var ids = Object.keys(p.picked);
+  var sum = p.jobs.filter(function(j){ return p.picked[j.id]; }).reduce(function(t, j){ return t + (Number(j.price) || 0); }, 0);
+  var amt = (_ppPayMeta[p.id] || {}).amount;
+  var go = document.getElementById('pp-several-go');
+  go.style.display = ids.length ? '' : 'none';
+  go.textContent = 'Use ' + ids.length + (ids.length === 1 ? ' clean' : ' cleans') + ' · ' + _ppMoney(Math.round(sum * 100) / 100)
+    + (amt != null ? (Math.abs(sum - Number(amt)) < 0.005 ? ' ✓ matches the check' : ' (check is ' + _ppMoney(amt) + ')') : '');
+}
+function _ppSeveralMode() {
+  if (!_ppCleanPick) return;
+  _ppCleanPick.several = true;
+  var b = document.getElementById('pp-several');
+  if (b) b.textContent = 'Tap each clean this check pays for';
+}
+function _ppSeveralGo() {
+  var p = _ppCleanPick; if (!p) return;
+  var ids = p.jobs.filter(function(j){ return p.picked[j.id]; }).map(function(j){ return j.id; });
+  if (ids.length) _ppMoveTo(p.id, ids);
+}
+window._ppCleanTap = _ppCleanTap;
+window._ppSeveralMode = _ppSeveralMode;
+window._ppSeveralGo = _ppSeveralGo;
 function _ppPickOtherClient(id) {
   _ppSheet('<div style="font-size:17px;font-weight:700;margin-bottom:10px">Who paid?</div>'
     + '<input id="pp-client-search" type="search" placeholder="Client name" autocomplete="off" oninput="_ppClientSearch(\'' + _ppEsc(id) + '\')" style="width:100%;box-sizing:border-box;padding:12px;border-radius:12px;border:1px solid #d1d1d6;font:500 16px DM Sans,sans-serif;margin-bottom:10px">'
@@ -61407,7 +61469,7 @@ async function _ppMoveTo(id, jobId) {
   _ppCloseSheet();
   _ppPayMeta[id] = Object.assign(_ppPayMeta[id] || {}, { jobId: res.job_id, clientId: res.client_id, clientName: res.client_name, dateLabel: res.date_label, expected: res.price });
   _ppScans.forEach(function(x){ if (x.res && x.res.payment_id === id) Object.assign(x.res, res); });
-  _toastSimple(res.status === 'matched' ? 'It matches now. Recorded, and it goes to MaidsCore through Grokbot.' : 'Moved. It still needs checking: ' + ((res.reasons || [])[0] || ''), res.status === 'matched' ? 'success' : 'info');
+  _toastSimple(res.status === 'matched' ? ((res.cleans || 1) > 1 ? 'It matches ' + res.cleans + ' cleans. Recorded, and it goes to MaidsCore through Grokbot.' : 'It matches now. Recorded, and it goes to MaidsCore through Grokbot.') : 'Moved. It still needs checking: ' + ((res.reasons || [])[0] || ''), res.status === 'matched' ? 'success' : 'info');
   _ppAfterChange(id, res.status);
 }
 async function _ppChangePrice(id) {

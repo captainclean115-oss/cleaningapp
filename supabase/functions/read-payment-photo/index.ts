@@ -5,12 +5,12 @@
 //   POST { payment_id }            a crew member's "Receive payment" photo for
 //                                  one clean (the payment row already exists as
 //                                  'reading'). Their own payment, or a manager.
-//   POST { payment_id, job_id }    owner / admin / manager "Fix": move a
+//   POST { payment_id, job_id | job_ids }  owner / admin / manager "Fix": move a
 //                                  payment that needs checking to another
 //                                  clean (or client) and check it again
 //                                  against that clean, from what Claire
 //                                  already read (no new read).
-//   POST { photo_path, job_id? }   owner / admin / manager "$ Scan checks":
+//   POST { photo_path, job_id? | job_ids? }  owner / admin / manager "$ Scan checks":
 //                                  photo uploaded to <business>/scan/<id>.jpg.
 //                                  Claire finds the client and clean from the
 //                                  name and amount; job_id when the manager
@@ -37,8 +37,8 @@
 import { createClient } from "npm:@supabase/supabase-js@2.39.3";
 import Anthropic from "npm:@anthropic-ai/sdk@1.18.0";
 import {
-  READ_SCHEMA, SYSTEM_PROMPT, cleanRead, confidenceNumber, decide, findDuplicate, pickClean,
-  type ClientLite, type JobLite, type PaymentLite, type PhotoRead,
+  AHEAD_DAYS, READ_SCHEMA, SYSTEM_PROMPT, cleanRead, confidenceNumber, decide, findDuplicate, pickClean,
+  type ClientLite, type JobLite, type PaymentLite, type PhotoRead, type Pick,
 } from "./match.ts";
 
 const SUPABASE_URL = Deno.env.get("SUPABASE_URL")!;
@@ -105,7 +105,7 @@ async function readPhoto(admin: Db, path: string): Promise<{ read: PhotoRead | n
 
 async function livePayments(admin: Db, bid: string, exceptId: string | null): Promise<PaymentLite[]> {
   const since = new Date(Date.now() - 180 * 86400000).toISOString();
-  let q = admin.from("payments").select("id, client_id, job_id, amount, method, check_number, check_date")
+  let q = admin.from("payments").select("id, client_id, job_id, job_ids, amount, method, check_number, check_date")
     .eq("business_id", bid).eq("voided", false).gte("created_at", since).or("review_status.is.null,review_status.neq.reading").limit(5000);
   if (exceptId) q = q.neq("id", exceptId);
   const { data } = await q;
@@ -146,7 +146,7 @@ Deno.serve(async (req) => {
   const { data: who, error: whoErr } = await createClient(SUPABASE_URL, ANON_KEY).auth.getUser(jwt);
   if (whoErr || !who.user) return json(401, { error: "Sign in first" });
 
-  let body: { payment_id?: unknown; photo_path?: unknown; job_id?: unknown };
+  let body: { payment_id?: unknown; photo_path?: unknown; job_id?: unknown; job_ids?: unknown };
   try { body = await req.json(); } catch { return json(400, { error: "Bad request" }); }
 
   const admin = createClient(SUPABASE_URL, SERVICE_KEY, { auth: { persistSession: false, autoRefreshToken: false } });
@@ -158,16 +158,20 @@ Deno.serve(async (req) => {
 
   const paymentId = typeof body.payment_id === "string" ? body.payment_id : "";
   const scanPath = typeof body.photo_path === "string" ? body.photo_path : "";
-  const pickedJob = typeof body.job_id === "string" ? body.job_id : "";
+  // One clean (job_id) or several paid by one check (job_ids, first = job_id).
+  const pickedJobs: string[] = Array.isArray(body.job_ids)
+    ? body.job_ids.filter((x): x is string => typeof x === "string").slice(0, 12)
+    : typeof body.job_id === "string" && body.job_id ? [body.job_id] : [];
+  const pickedJob = pickedJobs[0] || "";
   if (paymentId && !UUID.test(paymentId)) return json(400, { error: "Bad payment_id" });
   if (paymentId && pickedJob) {
     if (!isManager) return json(403, { error: "Only an owner or manager can move a payment" });
-    if (!UUID.test(pickedJob)) return json(400, { error: "Bad job_id" });
+    if (!pickedJobs.every((x) => UUID.test(x))) return json(400, { error: "Bad job_id" });
   }
   if (!paymentId) {
     if (!isManager) return json(403, { error: "Only an owner or manager can scan checks" });
     if (!new RegExp(`^${bid}/scan/[0-9a-f-]{36}\\.(jpg|jpeg|png|webp)$`, "i").test(scanPath)) return json(400, { error: "photo_path required" });
-    if (pickedJob && !UUID.test(pickedJob)) return json(400, { error: "Bad job_id" });
+    if (!pickedJobs.every((x) => UUID.test(x))) return json(400, { error: "Bad job_id" });
   }
 
   // 200 photos an hour per business.
@@ -203,6 +207,19 @@ Deno.serve(async (req) => {
     return f;
   }
 
+  // The cleans a manager picked: all in this business, all one client.
+  async function loadPicked(): Promise<{ jobs: { id: string; client_id: string; date: string; time: string | null; price: number | null }[] } | { error: string }> {
+    const { data } = await admin.from("jobs").select("id, client_id, date, time, price").in("id", pickedJobs).eq("business_id", bid);
+    const list = (data || []).map((j: { id: string; client_id: string; date: string; time: string | null; price: number | null }) =>
+      ({ ...j, price: j.price != null ? Number(j.price) : null }));
+    if (list.length !== pickedJobs.length) return { error: "That clean wasn't found" };
+    if (new Set(list.map((j) => j.client_id)).size !== 1) return { error: "Pick cleans for one client" };
+    list.sort((a, b) => a.date.localeCompare(b.date) || String(a.time).localeCompare(String(b.time)));
+    return { jobs: list };
+  }
+  const total = (js: { price: number | null }[]) => js.some((j) => j.price == null) ? null : Math.round(js.reduce((t, j) => t + (j.price as number), 0) * 100) / 100;
+  const datesLabel = (js: { date: string }[]) => js.length === 1 ? dateLabel(js[0].date) : js.map((j) => dateLabel(j.date).replace(/^\w+, /, "")).join(", ");
+
   try {
     // ───────── manager: move a flagged payment to another clean ─────────
     if (paymentId && pickedJob) {
@@ -211,25 +228,26 @@ Deno.serve(async (req) => {
       if (!pay) return json(404, { error: "Payment not found" });
       if (pay.voided) return json(409, { error: "This payment was voided" });
       if (pay.review_status !== "needs_review") return json(409, { error: "Only a payment that needs checking can be moved" });
-      const { data: j } = await admin.from("jobs").select("id, client_id, date, price").eq("id", pickedJob).eq("business_id", bid).maybeSingle();
-      if (!j) return json(404, { error: "That clean wasn't found" });
+      const got = await loadPicked();
+      if ("error" in got) return json(404, { error: got.error });
+      const j = got.jobs[0];
       const { data: cs } = await admin.from("clients").select("id, first_name, last_name")
         .eq("business_id", bid).eq("external_id", j.client_id).is("deleted_at", null).limit(1);
       const c = cs?.[0];
       if (!c) return json(404, { error: "That clean's client wasn't found" });
-      const price = j.price != null ? Number(j.price) : null;
+      const price = total(got.jobs);
       const read = pay.ocr_results ? cleanRead(pay.ocr_results as Record<string, unknown>) : null;
       const { status, reasons } = read
-        ? decide(read, { price, firstName: c.first_name, lastName: c.last_name, today })
+        ? decide(read, { price, cleans: got.jobs.length, firstName: c.first_name, lastName: c.last_name, today })
         : { status: "needs_review" as const, reasons: ["Claire hasn't read this photo yet. Tap Read again."] };
       const { error: upErr } = await admin.from("payments").update({
-        client_id: c.id, job_id: j.id, expected_amount: price,
+        client_id: c.id, job_id: j.id, job_ids: got.jobs.length > 1 ? got.jobs.map((x) => x.id) : null, expected_amount: price,
         review_status: status, review_reasons: reasons.length ? reasons : null,
         ocr_status: status === "matched" ? "verified" : "mismatch",
       }).eq("id", pay.id).eq("business_id", bid);
       if (upErr) throw upErr;
       console.log(`[read-payment-photo] moved business=${bid} payment=${pay.id} status=${status}`);
-      return json(200, { status, reasons, payment_id: pay.id, job_id: j.id, client_id: c.id, amount: Number(pay.amount), client_name: fullName(c), date_label: dateLabel(j.date), price });
+      return json(200, { status, reasons, payment_id: pay.id, job_id: j.id, job_ids: got.jobs.map((x) => x.id), client_id: c.id, amount: Number(pay.amount), client_name: fullName(c), date_label: datesLabel(got.jobs), cleans: got.jobs.length, price });
     }
 
     // ───────── crew photo for one clean ─────────
@@ -276,25 +294,27 @@ Deno.serve(async (req) => {
     if (!read) return json(200, { status: "unreadable", reasons: [why] });
 
     const since = new Date(Date.parse(today + "T00:00:00Z") - 45 * 86400000).toISOString().slice(0, 10);
-    const until = new Date(Date.parse(today + "T00:00:00Z") + 86400000).toISOString().slice(0, 10);
+    const until = new Date(Date.parse(today + "T00:00:00Z") + AHEAD_DAYS * 86400000).toISOString().slice(0, 10);
     const [{ data: cl }, { data: jb }, existing] = await Promise.all([
-      admin.from("clients").select("id, external_id, first_name, last_name").eq("business_id", bid).is("deleted_at", null).limit(10000),
+      admin.from("clients").select("id, external_id, first_name, last_name, address").eq("business_id", bid).is("deleted_at", null).limit(10000),
       admin.from("jobs").select("id, client_id, date, time, price, status").eq("business_id", bid).gte("date", since).lte("date", until).limit(10000),
       livePayments(admin, bid, null),
     ]);
     const clients = (cl || []) as ClientLite[];
-    const paidJobs = new Set(existing.map((p) => p.job_id).filter(Boolean));
+    const paidJobs = new Set(existing.flatMap((p) => [p.job_id, ...(p.job_ids || [])]).filter(Boolean));
     const jobs: JobLite[] = (jb || []).filter((j: { status: string }) => j.status !== "cancelled")
       .map((j: { id: string; client_id: string; date: string; time: string; price: number }) =>
         ({ id: j.id, client_id: j.client_id, date: j.date, time: j.time, price: j.price != null ? Number(j.price) : null, paid: paidJobs.has(j.id) }));
-    const seen = { amount: read.amount, kind: read.kind, payer_name: read.payer_name, check_number: read.check_number, check_date: read.check_date };
+    const seen = { amount: read.amount, kind: read.kind, payer_name: read.payer_name, check_number: read.check_number, check_date: read.check_date, memo: read.memo };
 
-    let pick: { client: ClientLite; job: JobLite } | null = null;
-    if (pickedJob) {
-      const { data: j } = await admin.from("jobs").select("id, client_id, date, time, price").eq("id", pickedJob).eq("business_id", bid).maybeSingle();
-      const c = j && clients.find((x) => x.external_id === j.client_id);
-      if (!j || !c) return json(404, { error: "That clean wasn't found" });
-      pick = { client: c, job: { ...j, price: j.price != null ? Number(j.price) : null, paid: paidJobs.has(j.id) } };
+    let pick: Pick | null = null;
+    if (pickedJobs.length) {
+      const got = await loadPicked();
+      if ("error" in got) return json(404, { error: got.error });
+      const c = clients.find((x) => x.external_id === got.jobs[0].client_id);
+      if (!c) return json(404, { error: "That clean wasn't found" });
+      const js = got.jobs.map((j) => ({ ...j, paid: paidJobs.has(j.id) }));
+      pick = { client: c, job: js[0], jobs: js };
     } else {
       const found = pickClean(read, clients, jobs, today);
       pick = found.pick;
@@ -308,7 +328,7 @@ Deno.serve(async (req) => {
         }
         return json(200, {
           status: "pick", seen,
-          candidates: found.candidates.map((p) => ({ job_id: p.job.id, client_name: fullName(p.client), date_label: dateLabel(p.job.date), price: p.job.price })),
+          candidates: found.candidates.map((p) => ({ job_id: p.job.id, job_ids: p.jobs.map((j) => j.id), client_name: fullName(p.client), date_label: datesLabel(p.jobs), cleans: p.jobs.length, price: total(p.jobs) })),
         });
       }
     }
@@ -318,23 +338,24 @@ Deno.serve(async (req) => {
       await admin.storage.from(BUCKET).remove([scanPath]);
       return json(200, { status: "duplicate", seen, client_name: fullName(pick.client), amount: Number(dup.amount) });
     }
-    const { status, reasons } = decide(read, { price: pick.job.price, firstName: pick.client.first_name, lastName: pick.client.last_name, today });
+    const price = total(pick.jobs);
+    const { status, reasons } = decide(read, { price, cleans: pick.jobs.length, firstName: pick.client.first_name, lastName: pick.client.last_name, today });
     const row = {
-      business_id: bid, client_id: pick.client.id, job_id: pick.job.id, recorded_by: me.id,
-      amount: read.amount ?? pick.job.price ?? 0.01, method: "check", photo_path: scanPath,
-      received_at: new Date().toISOString(), expected_amount: pick.job.price,
+      business_id: bid, client_id: pick.client.id, job_id: pick.job.id, job_ids: pick.jobs.length > 1 ? pick.jobs.map((j) => j.id) : null, recorded_by: me.id,
+      amount: read.amount ?? price ?? 0.01, method: "check", photo_path: scanPath,
+      received_at: new Date().toISOString(), expected_amount: price,
       review_status: status, review_reasons: reasons.length ? reasons : null,
       ocr_status: status === "matched" ? "verified" : "mismatch",
       memo: "Scanned by a manager",
-      ...readFields(read, pick.job.price, "check"),
+      ...readFields(read, price, "check"),
     };
     const { data: ins, error: insErr } = await admin.from("payments").insert(row).select("id").single();
     if (insErr) throw insErr;
     if (status === "needs_review") await alert(ins.id, fullName(pick.client), reasons);
     console.log(`[read-payment-photo] scan business=${bid} payment=${ins.id} status=${status}`);
     return json(200, {
-      status, seen, reasons, payment_id: ins.id, job_id: pick.job.id, client_id: pick.client.id, amount: row.amount, client_name: fullName(pick.client),
-      date_label: dateLabel(pick.job.date), price: pick.job.price,
+      status, seen, reasons, payment_id: ins.id, job_id: pick.job.id, job_ids: pick.jobs.map((j) => j.id), client_id: pick.client.id, amount: row.amount, client_name: fullName(pick.client),
+      date_label: datesLabel(pick.jobs), cleans: pick.jobs.length, price,
     });
   } catch (e) {
     console.error("[read-payment-photo] failed:", (e as Error).message);

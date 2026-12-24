@@ -139,7 +139,12 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   ok('migration 159 applies', s.code === 0, s.err);
   ok('159: the server can read the client / clean columns it needs, not key codes', q(`SELECT has_column_privilege('service_role','public.clients','last_name','SELECT')::text || has_column_privilege('service_role','public.jobs','price','SELECT')::text || has_column_privilege('service_role','public.clients','key_code','SELECT')::text || has_table_privilege('service_role','public.payments','DELETE')::text;`).out === 'truetruefalsetrue');
 
-  const JOB = q(`SELECT id FROM jobs LIMIT 1;`).out;
+  s = q(fs.readFileSync(path.join(ROOT, 'migrations/160_payment_several_cleans.sql'), 'utf8'));
+  ok('migration 160 applies', s.code === 0, s.err);
+  s = q(fs.readFileSync(path.join(ROOT, 'migrations/160_payment_several_cleans.sql'), 'utf8'));
+  ok('migration 160 can run twice', s.code === 0, s.err);
+  ok('160: the server can read client addresses, still not key codes', q(`SELECT has_column_privilege('service_role','public.clients','address','SELECT')::text || has_column_privilege('service_role','public.clients','key_code','SELECT')::text;`).out === 'truefalse');
+  const JOB = q(`SELECT id FROM jobs WHERE price IS NOT NULL LIMIT 1;`).out;
   const CLIENT = q(`SELECT id FROM clients LIMIT 1;`).out;
   const CREW_UID = q(`SELECT id FROM users WHERE role='employee';`).out;
   const asCrew = (sql) => psql(who(CREW_AUTH) + sql);
@@ -183,6 +188,7 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   ok('message says payment.received with amount, check number and client',
     pl && pl.event === 'payment.received' && pl.payment.amount === 150 && pl.payment.check_number === '1042' &&
     pl.client.customer_number === 'C100' && pl.payment.checked_by === 'manager' && pl.clean && !!pl.clean.date_label, JSON.stringify(pl));
+  ok('a one-clean payment has no cleans list', pl && !('cleans' in pl));
   ok('summary is one plain sentence', /^Payment received: \$150\.00 check #1042 from Jane Sample for the clean on .+ \(checked by a manager\)\. Please log it in MaidsCore\.$/.test(pl.summary), pl.summary);
   ok('no photo, codes or bank details in the message', !/photo|KEY-9999|GATE-8888|ocr|routing|account/i.test(JSON.stringify(pl)));
   ok('changed_by is the manager', pl.changed_by === 'Max Manager');
@@ -213,6 +219,18 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   settle(); q(`SELECT grokbot_send_due();`);
   ok('voided before sending -> skipped, nothing sent', count(`kind='payment' AND ref='${P2}' AND status='skipped'`) === 1 &&
      Number(q(`SELECT count(*) FROM net.sent WHERE body->>'id' IN (SELECT id::text FROM grokbot_outbox WHERE ref='${P2}');`).out) === 0);
+
+  // ── 160: one check pays several cleans ──
+  const JOB2 = q(`INSERT INTO jobs (business_id, client_id, date, time, team, price) VALUES ('${BID}', 'C100', current_date + 10, '09:00', 'B1', 150) RETURNING id;`).out.split('\n').pop();
+  e = asCrew(`INSERT INTO payments (business_id, client_id, job_id, job_ids, recorded_by, amount, method, photo_path) VALUES ('${BID}', '${CLIENT}', '${JOB}', ARRAY['${JOB}','${JOB2}']::uuid[], '${CREW_UID}', 300, 'check', 'x/z.jpg') RETURNING id;`);
+  const P3 = e.out.split('\n').pop();
+  ok('160: the app cannot set which cleans a payment covers', e.code === 0 && pay(P3).job_ids === null, e.err);
+  e = asMgr(`UPDATE payments SET job_ids = ARRAY['${JOB}','${JOB2}']::uuid[] WHERE id='${P3}';`);
+  ok('160: a manager cannot either (only Claire / the server)', e.code !== 0 && /Only Claire/.test(e.err), e.err);
+  e = asSvc(`UPDATE payments SET job_ids = ARRAY['${JOB}','${JOB2}']::uuid[], expected_amount = 300, review_status='matched', ocr_status='verified', check_number='2001' WHERE id='${P3}';`);
+  ok('160: the server records both cleans', e.code === 0 && pay(P3).job_ids.length === 2, e.err);
+  pl = payloadFor('payment', P3);
+  ok('160: Grokbot is told it pays 2 cleans, with both dates', pl && /^Payment received: \$300\.00 check #2001 from Jane Sample for 2 cleans: .+, .+ \(read and matched by Claire\)\. Please log it in MaidsCore\.$/.test(pl.summary) && Array.isArray(pl.cleans) && pl.cleans.length === 2, pl && pl.summary);
 
   // ── the old messages still work ──
   asTom(`UPDATE jobs SET time = '11:00' WHERE id = '${JOB}';`);
