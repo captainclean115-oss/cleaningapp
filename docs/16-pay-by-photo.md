@@ -121,3 +121,30 @@ check is still in the stack; not unreadable photos). Tap it for the list,
 count twice; Change amount updates the line, Delete photo removes it.
 The Recorded tab is grouped by the day logged, with each day's total
 (voided payments don't count).
+
+## pp09: one check, several cleans (paid ahead) — migration 160
+
+Some clients pay a month ahead, one check per address (e.g. $532 = two
+$266 cleans in January). A payment now has `job_ids` (every clean it
+covers; `job_id` stays the first one).
+
+- Claire reads the memo / account line (`memo`). The address printed on a
+  bill-pay check ("Account: NAME - 12 MAIN ST") picks between two accounts
+  of the same person.
+- The scan looks at cleans up to 62 days ahead. If one clean's price
+  doesn't fit, Claire looks for cleans in a row (up to 8) that add up to
+  the check. She is sure only when one way adds up, or the memo month
+  ("January 2027") settles it; otherwise she shows the choices on the pick
+  card ("Jan 6, Jan 20 · 2 cleans · $532.00").
+- More fixes > Different clean / date lists cleans 45 days back to 2
+  months ahead. "Pays more than one clean? Tick them" shows a running
+  total against the check.
+- Only the server sets `job_ids` (the guard blocks the app). Cleans in a
+  several-clean payment count as paid for the duplicate check.
+- Grokbot: "Payment received: $532.00 check #… from … for 2 cleans: Wed,
+  Jan 6, Wed, Jan 20 …" with the cleans in `cleans`. One message per check.
+- Claire no longer lists normal things as problems (bill-pay checks,
+  printed signatures, papers in the background, "void after 90 days").
+- Batch total sheet also shows "All recorded today (any phone)" from the
+  server, and the gap to the batch. The batch only counts checks scanned
+  on that phone since "Start over".

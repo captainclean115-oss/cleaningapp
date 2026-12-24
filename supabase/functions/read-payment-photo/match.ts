@@ -12,7 +12,8 @@ For a check:
 - payer_name: the name(s) printed in the top-left corner (the account holder). If none is printed, the signature if readable.
 - pay_to: what is written on the "Pay to the order of" line.
 - check_number: the check number printed at the top right.
-- signed: whether the signature line is signed.
+- signed: whether the signature line is signed (a printed signature on a bank bill-pay check counts as signed).
+- memo: the memo line, plus any printed account or reference line (for example "Account: JANE DOE - 12 MAIN ST" or "January 2027"). Null if none.
 Never include the routing number, the account number, or the long line of numbers at the bottom of the check, in any field.
 
 For cash:
@@ -22,12 +23,13 @@ For cash:
 kind: "check", "cash", or "unclear" (not a payment, or can't tell).
 readable: false if the photo is too dark, blurry or cut off to read the amount.
 confidence: "high" only if you are sure of the amount (and, for a check, the date and name).
-problems: short plain notes about anything odd (a crossed-out amount, "VOID", a torn check, a different amount in words, money you couldn't count). Empty if nothing.`;
+problems: only things that could make this payment wrong or not cashable: a crossed-out or changed amount, "VOID" written across it, a torn or damaged check, missing words, money you couldn't count. Empty if nothing.
+Do NOT list normal things as problems: a bank bill-pay or printed check, a printed signature, a check made out to the business, "void after 90 days" fine print, other papers or checks in the background, the date (it is checked separately), or a stain that doesn't cover anything.`;
 
 export const READ_SCHEMA = {
   type: "object",
   additionalProperties: false,
-  required: ["kind", "readable", "confidence", "amount", "amount_words_match", "check_date", "payer_name", "pay_to", "check_number", "signed", "problems"],
+  required: ["kind", "readable", "confidence", "amount", "amount_words_match", "check_date", "payer_name", "pay_to", "check_number", "signed", "memo", "problems"],
   properties: {
     kind: { type: "string", enum: ["check", "cash", "unclear"] },
     readable: { type: "boolean" },
@@ -39,6 +41,7 @@ export const READ_SCHEMA = {
     pay_to: { type: ["string", "null"] },
     check_number: { type: ["string", "null"] },
     signed: { type: ["boolean", "null"] },
+    memo: { type: ["string", "null"] },
     problems: { type: "array", items: { type: "string" } },
   },
 };
@@ -54,11 +57,13 @@ export interface PhotoRead {
   pay_to: string | null;
   check_number: string | null;
   signed: boolean | null;
+  memo: string | null;
   problems: string[];
 }
 
 export interface Expected {
-  price: number | null;          // jobs.price for this clean
+  price: number | null;          // jobs.price for this clean (sum when it pays several)
+  cleans?: number;               // how many cleans it pays (default 1)
   firstName: string | null;      // client
   lastName: string | null;
   today: string;                 // YYYY-MM-DD in the business's time zone
@@ -89,6 +94,7 @@ export function cleanRead(raw: Record<string, unknown>): PhotoRead {
     pay_to: str(raw.pay_to),
     check_number: num && /^\d{1,8}$/.test(num.replace(/\s/g, "")) ? num.replace(/\s/g, "") : null,
     signed: typeof raw.signed === "boolean" ? raw.signed : null,
+    memo: str(raw.memo, 160),
     problems: Array.isArray(raw.problems) ? raw.problems.filter((p) => typeof p === "string" && p.trim()).map((p) => (p as string).trim().slice(0, 160)).slice(0, 5) : [],
   };
 }
@@ -102,7 +108,8 @@ export function decide(r: PhotoRead, e: Expected): { status: "matched" | "needs_
 
   if (e.price == null || !(e.price > 0)) reasons.push("This clean has no price in Penta to compare with.");
   else if (r.amount != null && Math.abs(r.amount - e.price) > 0.005) {
-    reasons.push(`Amount ${r.kind === "check" ? "on the check" : "counted"} is ${money(r.amount)}; the clean is ${money(e.price)}.`);
+    const what = (e.cleans || 1) > 1 ? `the ${e.cleans} cleans come to` : "the clean is";
+    reasons.push(`Amount ${r.kind === "check" ? "on the check" : "counted"} is ${money(r.amount)}; ${what} ${money(e.price)}.`);
   }
 
   if (r.kind === "check") {
@@ -131,10 +138,11 @@ export function confidenceNumber(c: PhotoRead["confidence"]): number {
 }
 
 // ── Manager scan: which clean is this check for? ──
-export interface ClientLite { id: string; external_id: string | null; first_name: string | null; last_name: string | null }
+export interface ClientLite { id: string; external_id: string | null; first_name: string | null; last_name: string | null; address?: string | null }
 // jobs.client_id is the client's external_id. paid = already has a live payment.
 export interface JobLite { id: string; client_id: string | null; date: string; time: string | null; price: number | null; paid: boolean }
-export interface Pick { client: ClientLite; job: JobLite }
+// jobs: every clean the payment covers (one, or a month paid ahead); job = jobs[0].
+export interface Pick { client: ClientLite; job: JobLite; jobs: JobLite[] }
 
 // 2 = first and last name on the check, 1 = last name only, 0 = no.
 export function nameScore(payer: string | null, c: ClientLite): number {
@@ -146,18 +154,42 @@ export function nameScore(payer: string | null, c: ClientLite): number {
 const sameMoney = (a: number | null, b: number | null) => a != null && b != null && Math.abs(a - b) < 0.005;
 const newestFirst = (a: JobLite, b: JobLite) => (b.date + (b.time || "")).localeCompare(a.date + (a.time || ""));
 
-// pick: the one clean Claire is sure about (or the only client the name
-// fits); candidates: cleans to choose from when she can't tell.
+export const AHEAD_DAYS = 62;   // cleans paid ahead (a month in advance)
+export const MAX_CLEANS = 8;    // most cleans one check is matched to
+
+const MONTH_RE = /\b(jan(?:uary)?|feb(?:ruary)?|mar(?:ch)?|apr(?:il)?|may|june?|july?|aug(?:ust)?|sept?(?:ember)?|oct(?:ober)?|nov(?:ember)?|dec(?:ember)?)\b\.?\s*(\d{4})?/;
+const MONTH_KEYS = ["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+// "January 2027", "Jan 2027", "memo: Jan" -> "2027-01" (year from the check date when missing).
+export function memoMonth(memo: string | null, checkDate: string | null): string | null {
+  const hit = String(memo || "").toLowerCase().match(MONTH_RE);
+  if (!hit) return null;
+  const k = MONTH_KEYS.indexOf(hit[1].slice(0, 3));
+  let y = hit[2] ? Number(hit[2]) : null;
+  if (!y && checkDate) { const cy = Number(checkDate.slice(0, 4)), cm = Number(checkDate.slice(5, 7)) - 1; y = k < cm - 6 ? cy + 1 : cy; }
+  if (!y || k < 0) return null;
+  return y + "-" + String(k + 1).padStart(2, "0");
+}
+const alnum = (s: string | null) => String(s || "").toLowerCase().replace(/[^a-z0-9]/g, "");
+// the street address printed on the check ("Account: JANE DOE - 12 MAIN ST")
+export function addressOnCheck(memo: string | null, c: ClientLite): boolean {
+  const parts = String(c.address || "").toLowerCase().split(/\s+/).filter(Boolean);
+  if (parts.length < 2 || !/^\d/.test(parts[0])) return false;
+  return alnum(memo).includes(alnum(parts[0] + parts[1]));
+}
+
+// pick: the clean(s) Claire is sure about (or the only client the name
+// fits); candidates: what to choose from when she can't tell.
 export function pickClean(r: PhotoRead, clients: ClientLite[], jobs: JobLite[], today: string):
   { pick: Pick | null; candidates: Pick[] } {
   const byExt = new Map<string, ClientLite>();
   for (const c of clients) if (c.external_id) byExt.set(c.external_id, c);
-  const open = jobs.filter((j) => !j.paid && j.client_id && byExt.has(j.client_id) && daysBetween(j.date, today) <= 1).sort(newestFirst);
-  const asPick = (j: JobLite): Pick => ({ client: byExt.get(j.client_id!)!, job: j });
+  const unpaid = jobs.filter((j) => !j.paid && j.client_id && byExt.has(j.client_id) && daysBetween(j.date, today) <= AHEAD_DAYS);
+  const open = unpaid.filter((j) => daysBetween(j.date, today) <= 1).sort(newestFirst);
+  const one = (j: JobLite): Pick => ({ client: byExt.get(j.client_id!)!, job: j, jobs: [j] });
 
   let named: ClientLite[] = [];
   if (r.kind === "check" && r.payer_name) {
-    const scored = clients.map((c) => ({ c, s: nameScore(r.payer_name, c) })).filter((x) => x.s > 0);
+    const scored = clients.map((c) => ({ c, s: nameScore(r.payer_name, c) + (addressOnCheck(r.memo, c) ? 3 : 0) })).filter((x) => x.s > 0 && nameScore(r.payer_name, x.c) > 0);
     const best = Math.max(0, ...scored.map((x) => x.s));
     named = scored.filter((x) => x.s === best).map((x) => x.c);
   }
@@ -166,20 +198,48 @@ export function pickClean(r: PhotoRead, clients: ClientLite[], jobs: JobLite[], 
   const ref = r.check_date && daysBetween(r.check_date, today) <= 1 ? r.check_date : today;
   const closest = (list: JobLite[]) => list.slice().sort((a, b) =>
     Math.abs(daysBetween(a.date, ref)) - Math.abs(daysBetween(b.date, ref)) || newestFirst(a, b));
+  const month = memoMonth(r.memo, r.check_date);
+
+  // Several cleans in a row (or one paid ahead) whose prices add up to the check.
+  const runs = (ids: Set<string | null>): Pick[] => {
+    if (r.amount == null) return [];
+    const out: { p: Pick; score: number }[] = [];
+    for (const ext of ids) {
+      const theirs = unpaid.filter((j) => j.client_id === ext && j.price != null).sort((a, b) => a.date.localeCompare(b.date) || String(a.time).localeCompare(String(b.time)));
+      for (let a = 0; a < theirs.length; a++) {
+        let sum = 0;
+        for (let b = a; b < theirs.length && b - a < MAX_CLEANS; b++) {
+          sum += theirs[b].price!;
+          if (sum > r.amount + 0.005) break;
+          if (!sameMoney(sum, r.amount)) continue;
+          const run = theirs.slice(a, b + 1);
+          const inMonth = month && run.every((j) => j.date.slice(0, 7) === month) ? 0 : 1;
+          out.push({ p: { client: byExt.get(ext!)!, job: run[0], jobs: run }, score: inMonth * 1000 + Math.abs(daysBetween(run[0].date, ref)) });
+        }
+      }
+    }
+    return out.sort((x, y) => x.score - y.score).map((x) => x.p);
+  };
+
   if (named.length) {
     const ids = new Set(named.map((c) => c.external_id));
     const theirs = closest(open.filter((j) => ids.has(j.client_id)));
     const priced = theirs.filter((j) => sameMoney(j.price, r.amount));
-    if (priced.length && new Set(priced.map((j) => j.client_id)).size === 1) return { pick: asPick(priced[0]), candidates: [] };
-    if (named.length === 1 && theirs.length) return { pick: asPick(theirs[0]), candidates: [] };
-    return { pick: null, candidates: (priced.length ? priced : theirs).slice(0, 6).map(asPick) };
+    if (!month && priced.length && new Set(priced.map((j) => j.client_id)).size === 1) return { pick: one(priced[0]), candidates: [] };
+    const found = runs(ids);
+    // Sure only if one client, and the memo month settles it (or there's just one way to add up).
+    if (found.length && new Set(found.map((p) => p.client.id)).size === 1 && (found.length === 1 || (month && found[0].jobs.every((j) => j.date.slice(0, 7) === month))))
+      return { pick: found[0], candidates: [] };
+    if (found.length) return { pick: null, candidates: found.slice(0, 6) };
+    if (named.length === 1 && theirs.length) return { pick: one(theirs[0]), candidates: [] };
+    return { pick: null, candidates: (priced.length ? priced : theirs).slice(0, 6).map(one) };
   }
   const near = closest(open.filter((j) => sameMoney(j.price, r.amount) && Math.abs(daysBetween(j.date, ref)) <= 14));
-  return { pick: null, candidates: near.slice(0, 6).map(asPick) };
+  return { pick: null, candidates: near.slice(0, 6).map(one) };
 }
 
 // ── Already logged? ──
-export interface PaymentLite { id: string; client_id: string; job_id: string | null; amount: number; method: string; check_number: string | null; check_date: string | null }
+export interface PaymentLite { id: string; client_id: string; job_id: string | null; job_ids?: string[] | null; amount: number; method: string; check_number: string | null; check_date: string | null }
 
 export function findDuplicate(r: PhotoRead, clientId: string | null, jobId: string | null, existing: PaymentLite[]): PaymentLite | null {
   for (const e of existing) {
@@ -188,7 +248,7 @@ export function findDuplicate(r: PhotoRead, clientId: string | null, jobId: stri
       if (r.check_number && e.check_number && r.check_number === e.check_number && amountOk && (!clientId || e.client_id === clientId)) return e;
       if ((!r.check_number || !e.check_number) && clientId && e.client_id === clientId && r.check_date && e.check_date === r.check_date && r.amount != null && amountOk) return e;
     }
-    if (r.kind === "cash" && e.method === "cash" && jobId && e.job_id === jobId && r.amount != null && amountOk) return e;
+    if (r.kind === "cash" && e.method === "cash" && jobId && (e.job_id === jobId || (e.job_ids || []).includes(jobId)) && r.amount != null && amountOk) return e;
   }
   return null;
 }

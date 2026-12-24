@@ -175,6 +175,19 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await page.click('#pp-clean-list .pp-opt:nth-of-type(2)');
   await page.waitForFunction(() => window.__calls.some((c) => c[0] === 'move'));
   ok('pp05: picking a clean moves the payment to it and checks it again', await page.evaluate(() => window.__calls.some((c) => c[0] === 'move' && c[1] === 'r2' && c[2] === 'job-dec03') && document.getElementById('pp-sheet').style.display === 'none'));
+  // pp09: one check for several cleans
+  ok('pp09: a pick card can offer several cleans for one check', await page.evaluate(() => { var d = document.createElement('div'); d.innerHTML = _ppScanCardHtml({ id: 'x1', state: 'pick', res: { seen: { amount: 532 }, candidates: [{ job_id: 'j6', job_ids: ['j6', 'j20'], cleans: 2, client_name: 'Pat Sample', date_label: 'Jan 6, Jan 20', price: 532 }] } }); var b = d.querySelector('.ps-pick'); return /Pat Sample · Jan 6, Jan 20 · 2 cleans · \$532\.00/.test(b.textContent) && /_ppPickClean\('x1','j6,j20'\)/.test(b.getAttribute('onclick')); }));
+  await page.evaluate(() => { window.__calls.length = 0; _ppPayMeta['r2'].amount = 405; _ppPickOtherClean('r2', 'EXT-9', 'Robin Example'); });
+  await page.waitForFunction(() => document.querySelectorAll('#pp-clean-list .pp-opt[data-job]').length === 2);
+  await page.click('#pp-several');
+  await page.click('#pp-clean-list .pp-opt[data-job="job-dec17"]');
+  ok('pp09: ticking a clean shows the running total against the check', await page.evaluate(() => /Use 1 clean · \$205\.00 \(check is \$405\.00\)/.test(document.getElementById('pp-several-go').textContent) && !window.__calls.some((c) => c[0] === 'move')));
+  await page.click('#pp-clean-list .pp-opt[data-job="job-dec03"]');
+  ok('pp09: …two cleans that add up say so', await page.evaluate(() => /Use 2 cleans · \$405\.00 ✓ matches the check/.test(document.getElementById('pp-several-go').textContent)));
+  await page.click('#pp-several-go');
+  await page.waitForFunction(() => window.__calls.some((c) => c[0] === 'move'));
+  ok('pp09: Use sends both cleans', await page.evaluate(() => { var m = window.__calls.find((c) => c[0] === 'move'); return Array.isArray(m[2]) && m[2].join() === 'job-dec17,job-dec03'; }));
+  ok('pp09: moveTo sends job_ids for several, job_id for one', /readPhoto\(ids\.length > 1 \? \{ payment_id: paymentId, job_ids: ids \} : \{ payment_id: paymentId, job_id: ids\[0\] \}\)/.test(require('fs').readFileSync(require('path').join(__dirname, '..', 'index.html'), 'utf8')));
   await page.evaluate(() => { window.__calls.length = 0; window.prompt = () => '200'; _ppPayMeta['r2'].jobId = 'job-dec17'; _ppChangePrice('r2'); });
   await page.waitForFunction(() => window.__calls.some((c) => c[0] === 'move'));
   ok('pp05: Change this clean\'s price saves the clean, then checks the payment again', await page.evaluate(() => { var c = window.__calls; return c[0][0] === 'jobprice' && c[0][1] === 'job-dec17' && c[0][2] === 200 && c[0][3] === 'update' && c.some((x) => x[0] === 'move' && x[2] === 'job-dec17'); }));
@@ -223,6 +236,11 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   ok('pp06: the total stays after closing the screen', await page.evaluate(() => { closePayScanView(); openPayScanView(); return document.getElementById('ps-total-sum').textContent === '$655.50' && document.getElementById('ps-total').style.display !== 'none'; }));
   await page.click('#ps-total');
   ok('pp06: tap the total for the list of checks', await page.evaluate(() => { var l = [...document.querySelectorAll('#pp-batch-tape .pp-tape-line')].map((x) => x.textContent); return l.length === 3 && /Pat Example · #1283\$300\.00/.test(l[0]) && /Robin Example · #1870\$205\.00/.test(l[1]) && document.getElementById('pp-batch-sum').textContent === '$655.50'; }));
+  await page.evaluate(() => { var now = new Date().toISOString(); window.__recorded = [
+    { id: 't1', amount: 300, voided: false, created_at: now }, { id: 't2', amount: 655.5, voided: false, created_at: now },
+    { id: 't3', amount: 95, voided: true, created_at: now }, { id: 't4', amount: 50, voided: false, created_at: '2020-01-01T12:00:00Z' }]; _ppBatchToday(); });
+  await page.waitForFunction(() => /payments ·/.test(document.getElementById('pp-batch-today').textContent));
+  ok('pp09: the batch also shows everything recorded today on any phone, and the gap', await page.evaluate(() => { var t = document.getElementById('pp-batch-today').textContent; return /2 payments · \$955\.50/.test(t) && /\$300\.00 more than this batch/.test(t); }), await page.evaluate(() => document.getElementById('pp-batch-today').textContent));
   await page.evaluate(() => { window.confirm = () => true; });
   await page.click('#pp-batch-clear');
   ok('pp06: Start over clears the total only', await page.evaluate(() => document.getElementById('ps-total').style.display === 'none' && _ppBatchLoad().length === 0 && !window.__calls.some((c) => c[0] === 'remove')));
