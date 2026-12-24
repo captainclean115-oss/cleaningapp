@@ -183,8 +183,37 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await page.waitForFunction(() => window.__calls.filter((c) => c[0] === 'recorded').length >= 1 && document.querySelector('.ps-rec[data-pid="r2"]') && document.querySelector('.ps-rec[data-pid="r2"]').dataset.state === 'recorded');
   ok('pp04: fixing it there approves $200 and the row turns Recorded', await page.evaluate(() => window.__calls.some((c) => c[0] === 'approve' && c[1] === 'r2' && c[2] === 200)));
   ok('a payment with no photo says so', await page.evaluate(() => /No photo/.test(document.querySelector('.ps-rec[data-pid="r3"]').textContent)));
+  ok('pp06: Recorded is grouped by day with each day\'s total (voided not counted)', await page.evaluate(() => {
+    var days = [...document.querySelectorAll('#ps-recorded .ps-day')];
+    return days.length === 2 && /2 payments/.test(days[0].textContent) && days[0].querySelector('.ps-day-sum').textContent === '$500.00' && /0 payments/.test(days[1].textContent) && days[1].querySelector('.ps-day-sum').textContent === '$0.00';
+  }), await page.evaluate(() => [...document.querySelectorAll('#ps-recorded .ps-day')].map((d) => d.textContent).join(' | ')));
   await page.click('#ps-tab-scans');
   ok('back to Scans', await page.evaluate(() => document.getElementById('ps-list').style.display !== 'none' && document.getElementById('ps-recorded').style.display === 'none'));
+  // pp06: batch total
+  await page.evaluate(() => { localStorage.removeItem(_ppBatchKey()); _ppScans = []; _ppRenderScans(); _ppRenderBatchTotal(); window.__calls.length = 0;
+    var amts = [{ status: 'matched', amount: 300, payment_id: 'b1', client_name: 'Pat Example', seen: { amount: 300, kind: 'check', check_number: '1283' } },
+                { status: 'needs_review', amount: 200, payment_id: 'b2', client_name: 'Robin Example', price: 205, seen: { amount: 200, kind: 'check', check_number: '1870' } },
+                { status: 'duplicate', client_name: 'Sam Example', seen: { amount: 150.5, kind: 'check', check_number: '77' } },
+                { status: 'unreadable', reasons: ['x'] }];
+    window.__readAnswer = function(){ return amts.shift(); };
+  });
+  ok('pp06: no total showing before any check is scanned', await page.evaluate(() => document.getElementById('ps-total').style.display === 'none'));
+  for (let i = 0; i < 4; i++) {
+    await page.click('#ps-scan-btn');
+    await page.setInputFiles('#pp-camera', { name: 't' + i + '.png', mimeType: 'image/png', buffer: PNG });
+    await page.waitForFunction((k) => document.querySelectorAll('#ps-list .ps-card').length >= k && !document.querySelector('#ps-list .ps-card[data-state="reading"]'), i + 1, { timeout: 8000 });
+  }
+  ok('pp06: adds up every check Claire read (also one already logged), not the unreadable photo', await page.evaluate(() => document.getElementById('ps-total-count').textContent === '3 checks' && document.getElementById('ps-total-sum').textContent === '$650.50'), await page.evaluate(() => document.getElementById('ps-total').textContent));
+  await page.evaluate(() => { window.prompt = () => '205'; });
+  await page.click('.ps-card[data-state="needs_review"] .pp-change');
+  await page.waitForFunction(() => document.getElementById('ps-total-sum').textContent === '$655.50', null, { timeout: 4000 }).catch(() => {});
+  ok('pp06: Change amount updates that check in the total', await page.evaluate(() => document.getElementById('ps-total-sum').textContent === '$655.50'));
+  ok('pp06: the total stays after closing the screen', await page.evaluate(() => { closePayScanView(); openPayScanView(); return document.getElementById('ps-total-sum').textContent === '$655.50' && document.getElementById('ps-total').style.display !== 'none'; }));
+  await page.click('#ps-total');
+  ok('pp06: tap the total for the list of checks', await page.evaluate(() => { var l = [...document.querySelectorAll('#pp-batch-tape .pp-tape-line')].map((x) => x.textContent); return l.length === 3 && /Pat Example · #1283\$300\.00/.test(l[0]) && /Robin Example · #1870\$205\.00/.test(l[1]) && document.getElementById('pp-batch-sum').textContent === '$655.50'; }));
+  await page.evaluate(() => { window.confirm = () => true; });
+  await page.click('#pp-batch-clear');
+  ok('pp06: Start over clears the total only', await page.evaluate(() => document.getElementById('ps-total').style.display === 'none' && _ppBatchLoad().length === 0 && !window.__calls.some((c) => c[0] === 'remove')));
   await page.evaluate(() => closePayScanView());
 
   // ── Open Items > Payments ──
