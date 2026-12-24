@@ -60958,7 +60958,9 @@ function _ppCamera(onFile) {
     inp = document.createElement('input');
     inp.type = 'file'; inp.accept = 'image/*'; inp.id = 'pp-camera';
     inp.setAttribute('capture', 'environment');
-    inp.style.display = 'none';
+    // Off screen, not display:none: iPhone Safari can ignore a script click
+    // on a display:none file input.
+    inp.style.cssText = 'position:fixed;left:-9999px;top:0;width:1px;height:1px;opacity:0';
     document.body.appendChild(inp);
   }
   inp.value = '';
@@ -61115,15 +61117,20 @@ async function _ppRefreshToCheckCount() {
   el.textContent = rows.length ? (rows.length + ' to check ›') : 'Nothing to check';
   el.dataset.count = String(rows.length);
 }
-function scanNextCheck() {
-  _ppCamera(function(file) {
-    var item = { id: 's' + Date.now() + Math.random().toString(36).slice(2, 6), state: 'reading', thumb: null, res: null, path: null };
-    try { item.thumb = URL.createObjectURL(file); } catch (e) {}
-    _ppScans.unshift(item);
-    _ppRenderScans();
-    _ppRunScan(item, file);
-  });
+function _ppStartScan(file) {
+  var item = { id: 's' + Date.now() + Math.random().toString(36).slice(2, 6), state: 'reading', thumb: null, res: null, path: null };
+  try { item.thumb = URL.createObjectURL(file); } catch (e) {}
+  _ppScans.unshift(item);
+  _ppRenderScans();
+  _ppRunScan(item, file);
 }
+function scanNextCheck() { _ppCamera(_ppStartScan); }
+function _ppScanInputChange(inp) {
+  var f = inp.files && inp.files[0];
+  if (f) _ppStartScan(f);
+  inp.value = '';
+}
+window._ppScanInputChange = _ppScanInputChange;
 // pp06: batch total (the calculator). Keyed by photo path so a re-read or
 // picking the clean doesn't count a check twice.
 function _ppBatchKey() { var b = ''; try { b = (window.PentaTenant && PentaTenant.current && PentaTenant.current()) || ''; } catch (e) {} return 'pp_batch_' + b; }
@@ -73265,7 +73272,8 @@ function _p3dPage(dir) {
     </div>
   </div>
   <div style="padding:14px 16px 6px;flex:0 0 auto">
-    <button id="ps-scan-btn" onclick="scanNextCheck()" type="button" style="width:100%;padding:16px;border-radius:14px;border:none;background:#15803d;color:#fff;font:700 16px 'DM Sans',sans-serif;cursor:pointer">📷 Scan a check</button>
+    <label id="ps-scan-btn" for="ps-scan-input" role="button" style="display:block;box-sizing:border-box;text-align:center;width:100%;padding:16px;border-radius:14px;border:none;background:#15803d;color:#fff;font:700 16px 'DM Sans',sans-serif;cursor:pointer;-webkit-tap-highlight-color:rgba(0,0,0,0.1)">📷 Scan a check</label>
+    <input type="file" id="ps-scan-input" accept="image/*" capture="environment" onchange="_ppScanInputChange(this)" style="position:absolute;left:-9999px;width:1px;height:1px;opacity:0">
   </div>
   <div id="ps-total" onclick="_ppBatchSheet()" style="display:none;margin:6px 16px 4px;padding:12px 14px;border-radius:12px;background:var(--surface);border:1px solid var(--border);cursor:pointer;flex:0 0 auto">
     <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
