@@ -168,6 +168,7 @@ const DIR = path.join(__dirname, '..', 'supabase', 'functions', 'read-payment-ph
   ok('pp09: harmless things are not flagged (bill-pay, printed signature, papers behind)', /Do NOT list normal things as problems/.test(m.SYSTEM_PROMPT) && /bill-pay/.test(m.SYSTEM_PROMPT) && /background/.test(m.SYSTEM_PROMPT));
   ok('pp09: the scan looks at cleans up to 62 days ahead and reads client addresses', /AHEAD_DAYS \* 86400000/.test(fn) && /select\("id, external_id, first_name, last_name, address"\)/.test(fn));
   ok('pp09: paid cleans include every clean of a several-clean payment', /flatMap\(\(p\) => \[p\.job_id, \.\.\.\(p\.job_ids \|\| \[\]\)\]\)/.test(fn));
+  ok('pp10: the scan reads every page of clients and cleans (the API gives 1,000 rows a call)', /\.order\("id"\)\.range\(from, from \+ 999\)/.test(fn) && /allRows\(\(\) => admin\.from\("clients"\)/.test(fn) && /allRows\(\(\) => admin\.from\("jobs"\)/.test(fn) && !/\.limit\(10000\)/.test(fn));
   ok('pp09: picked cleans must be one client, in this business', /Pick cleans for one client/.test(fn));
   ok('payments keep photos 90 days (photo_expires_at)', /photo_expires_at[^,]*90 days/.test(mig));
 
