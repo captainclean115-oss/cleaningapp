@@ -102,6 +102,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   });
   ok('pp07: the scan button is a label for a real camera input (opens natively on iPhone, no script click)', await page.evaluate(() => { var b = document.getElementById('ps-scan-btn'), i = document.getElementById('ps-scan-input'); return b.tagName === 'LABEL' && b.htmlFor === 'ps-scan-input' && i.type === 'file' && i.getAttribute('capture') === 'environment' && /image/.test(i.accept) && getComputedStyle(i).display !== 'none'; }));
   ok('pp07: tapping it opens the camera', await (async () => { const w = page.waitForEvent('filechooser', { timeout: 3000 }).then(() => true, () => false); await page.click('#ps-scan-btn'); return w; })());
+  ok('pp08: "or choose a photo" is a second way in (no camera needed)', await page.evaluate(() => { var b = document.getElementById('ps-pick-btn'), i = document.getElementById('ps-pick-input'); return b.tagName === 'LABEL' && b.htmlFor === 'ps-pick-input' && i.type === 'file' && !i.hasAttribute('capture'); }));
   ok('Scan checks opens with a big scan button', await page.evaluate(() => document.getElementById('pay-scan-view').classList.contains('active') && /Scan a check/.test(document.getElementById('ps-scan-btn').textContent)));
   await page.waitForFunction(() => document.getElementById('ps-tocheck').dataset.count === '1');
   ok('shows how many payments are waiting to be checked', await page.evaluate(() => document.getElementById('ps-tocheck').textContent === '1 to check ›'));
@@ -190,6 +191,17 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   }), await page.evaluate(() => [...document.querySelectorAll('#ps-recorded .ps-day')].map((d) => d.textContent).join(' | ')));
   await page.click('#ps-tab-scans');
   ok('back to Scans', await page.evaluate(() => document.getElementById('ps-list').style.display !== 'none' && document.getElementById('ps-recorded').style.display === 'none'));
+  // pp08: scanning from the Recorded tab jumps to Scans and shows each step
+  await page.evaluate(() => { _ppSetScanTab('recorded'); window.__readAnswer = { status: 'matched', amount: 120, payment_id: 'z1', client_name: 'Pat Example', seen: { amount: 120, kind: 'check' } }; });
+  await page.setInputFiles('#ps-scan-input', { name: 'z.png', mimeType: 'image/png', buffer: PNG });
+  await page.waitForFunction(() => !document.querySelector('#ps-list .ps-card[data-state="reading"]'));
+  ok('pp08: a scan started on Recorded switches to the Scans tab so you see it', await page.evaluate(() => document.getElementById('ps-list').style.display !== 'none' && _ppScanTab === 'scans'));
+  ok('pp08: the step line clears after a good scan', await page.evaluate(() => document.getElementById('ps-step').textContent === ''));
+  await page.evaluate(() => { PentaPayments._realUpload = PentaPayments.scanUpload; PentaPayments.scanUpload = () => Promise.reject(new Error('new row violates row-level security policy')); });
+  await page.setInputFiles('#ps-scan-input', { name: 'y.png', mimeType: 'image/png', buffer: PNG });
+  await page.waitForFunction(() => /Didn't work/.test(document.getElementById('ps-step').textContent));
+  ok('pp08: an upload error is shown under the button, word for word', await page.evaluate(() => /row-level security/.test(document.getElementById('ps-step').textContent)));
+  await page.evaluate(() => { PentaPayments.scanUpload = PentaPayments._realUpload; });
   // pp06: batch total
   await page.evaluate(() => { localStorage.removeItem(_ppBatchKey()); _ppScans = []; _ppRenderScans(); _ppRenderBatchTotal(); window.__calls.length = 0;
     var amts = [{ status: 'matched', amount: 300, payment_id: 'b1', client_name: 'Pat Example', seen: { amount: 300, kind: 'check', check_number: '1283' } },
