@@ -135,6 +135,9 @@ INSERT INTO employees (business_id, first_name, last_name) VALUES ('${BID}', 'An
   ok('migration 158 applies', s.code === 0, s.err);
   s = q(fs.readFileSync(path.join(ROOT, 'migrations/158_pay_by_photo.sql'), 'utf8'));
   ok('migration 158 can run twice', s.code === 0, s.err);
+  s = q(fs.readFileSync(path.join(ROOT, 'migrations/159_pay_photo_service_role.sql'), 'utf8'));
+  ok('migration 159 applies', s.code === 0, s.err);
+  ok('159: the server can read the client / clean columns it needs, not key codes', q(`SELECT has_column_privilege('service_role','public.clients','last_name','SELECT')::text || has_column_privilege('service_role','public.jobs','price','SELECT')::text || has_column_privilege('service_role','public.clients','key_code','SELECT')::text || has_table_privilege('service_role','public.payments','DELETE')::text;`).out === 'truetruefalsetrue');
 
   const JOB = q(`SELECT id FROM jobs LIMIT 1;`).out;
   const CLIENT = q(`SELECT id FROM clients LIMIT 1;`).out;
