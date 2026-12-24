@@ -110,3 +110,14 @@ fixes…**:
   for "needs checking") moves the payment and checks it again from what
   Claire already read. A match is recorded and goes to Grokbot.
 - Read the photo again, Void.
+
+## Adding up a stack of checks (pp06)
+
+Scan checks shows **This batch: N checks · $X** under the scan button: every
+check Claire read an amount from (also ones already logged, since the paper
+check is still in the stack; not unreadable photos). Tap it for the list,
+**Start over** for a new batch (clears the total only). Kept on the phone in
+`localStorage` (`pp_batch_<business>`), keyed by photo, so re-reads don't
+count twice; Change amount updates the line, Delete photo removes it.
+The Recorded tab is grouped by the day logged, with each day's total
+(voided payments don't count).
