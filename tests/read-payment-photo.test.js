@@ -133,6 +133,13 @@ const DIR = path.join(__dirname, '..', 'supabase', 'functions', 'read-payment-ph
     const granted = (t) => (g.match(new RegExp('GRANT SELECT \\(([^)]+)\\) ON public\\.' + t)) || [, ''])[1].split(',').map((x) => x.trim());
     return Object.keys(cols).every((t) => cols[t].every((c) => granted(t).includes(c)));
   })());
+  // pp05: move a flagged payment to another clean
+  const mv = fn.slice(fn.indexOf('if (paymentId && pickedJob) {\n      const'), fn.indexOf('// ───────── crew photo'));
+  ok('pp05: moving a payment is owner / manager only', /if \(paymentId && pickedJob\) \{\s*if \(!isManager\) return json\(403/.test(fn));
+  ok('pp05: only a payment that needs checking can be moved (a match already went to MaidsCore)', /review_status !== "needs_review"\) return json\(409/.test(mv) && /pay\.voided\) return json\(409/.test(mv));
+  ok('pp05: checks again from what Claire already read (no new read), against the new clean\'s price and client', /cleanRead\(pay\.ocr_results/.test(mv) && /decide\(read, \{ price, firstName: c\.first_name, lastName: c\.last_name, today \}\)/.test(mv) && !/readPhoto\(/.test(mv));
+  ok('pp05: clean and client looked up inside the business', (mv.match(/\.eq\("business_id", bid\)/g) || []).length >= 4);
+  ok('pp05: payment moved to the new clean, client and price', /client_id: c\.id, job_id: j\.id, expected_amount: price/.test(mv));
   ok('payments keep photos 90 days (photo_expires_at)', /photo_expires_at[^,]*90 days/.test(mig));
 
   console.log(`\n${n} passed, ${bad} failed`);

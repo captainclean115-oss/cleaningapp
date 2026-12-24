@@ -97,7 +97,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
       { status: 'pick', seen: { amount: 150, kind: 'check', payer_name: 'The Examples' }, candidates: [{ job_id: 'job-a', client_name: 'Robin Example', date_label: 'Tue, Dec 22', price: 150 }, { job_id: 'job-b', client_name: 'Pat Example', date_label: 'Wed, Dec 9', price: 150 }] },
       { status: 'duplicate', client_name: 'Pat Example', seen: { amount: 180, kind: 'check' } },
     ];
-    window.__readAnswer = function(b) { if (b.job_id) return { status: 'needs_review', amount: 150, client_name: 'Robin Example', date_label: 'Tue, Dec 22', reasons: ['Name on the check (The Examples) doesn\'t match Robin Example.'], seen: { amount: 150, kind: 'check' } }; return answers.shift(); };
+    window.__readAnswer = function(b) { if (b.job_id) return { status: 'needs_review', amount: 150, client_name: 'Robin Example', date_label: 'Tue, Dec 22', reasons: ['Name on the check (The Examples) doesn\'t match Robin Example.'], payment_id: 'pay-flag-1', price: 150, seen: { amount: 150, kind: 'check' } }; return answers.shift(); };
     openPayScanView();
   });
   ok('Scan checks opens with a big scan button', await page.evaluate(() => document.getElementById('pay-scan-view').classList.contains('active') && /Scan a check/.test(document.getElementById('ps-scan-btn').textContent)));
@@ -118,6 +118,11 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await page.waitForFunction(() => !document.querySelector('#ps-list .ps-card[data-state="pick"]') && !document.querySelector('#ps-list .ps-card[data-state="reading"]'));
   ok('picking a clean reads it again for that clean, same photo', await page.evaluate(() => { var r = window.__calls.filter((c) => c[0] === 'read').pop(); var first = window.__calls.filter((c) => c[0] === 'read')[1]; return r[1].job_id === 'job-a' && r[1].photo_path === first[1].photo_path; }));
   ok('…and shows Claire\'s reason when it needs checking', await page.evaluate(() => /doesn't match Robin Example/.test(document.querySelector('.ps-card[data-state="needs_review"]').textContent)));
+  ok('pp04: a flagged scan card has Approve / Change amount / Void', await page.evaluate(() => { var c = document.querySelector('.ps-card[data-state="needs_review"]'); return !!c.querySelector('.pp-approve') && !!c.querySelector('.pp-change') && !!c.querySelector('.pp-fixmenu') && /Approve \$150\.00/.test(c.textContent); }));
+  await page.evaluate(() => { window.prompt = () => '150'; });
+  await page.click('.ps-card[data-state="needs_review"] .pp-change');
+  await page.waitForFunction(() => !!document.querySelector('.ps-card[data-state="approved"]'));
+  ok('pp04: Change amount approves it with that amount and the card says Approved', await page.evaluate(() => window.__calls.some((c) => c[0] === 'approve' && c[1] === 'pay-flag-1' && c[2] === 150) && /Approved \$150\.00 · Robin Example/.test(document.querySelector('.ps-card[data-state="approved"]').textContent)));
 
   // ── pp03: photos come back after closing; Recorded tab ──
   await page.evaluate(() => { closePayScanView(); window.__calls.length = 0; window.__waiting = [{ path: 'biz/scan/old-1.jpg', created_at: '2026-12-24T15:01:14Z' }]; openPayScanView(); });
@@ -136,7 +141,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await page.evaluate(() => {
     window.__recorded = [
       { id: 'r1', client_id: 'u-none', job_id: 'j1', job_date: '2026-12-17', amount: 300, method: 'check', check_number: '1283', photo_path: 'biz/scan/a.jpg', review_status: 'matched', voided: false, created_at: '2026-12-24T16:00:00Z' },
-      { id: 'r2', client_id: 'u-none', job_id: 'j2', job_date: '2026-12-17', amount: 200, method: 'check', check_number: '1870', photo_path: 'biz/scan/b.jpg', review_status: 'needs_review', voided: false, created_at: '2026-12-24T16:01:00Z' },
+      { id: 'r2', client_id: 'u-none', job_id: 'j2', job_date: '2026-12-17', amount: 200, method: 'check', check_number: '1870', photo_path: 'biz/scan/b.jpg', review_status: 'needs_review', review_reasons: ['Amount on the check is $200.00; the clean is $205.00.'], expected_amount: 205, voided: false, created_at: '2026-12-24T16:01:00Z' },
       { id: 'r3', client_id: 'u-none', job_id: null, amount: 95, method: 'cash', photo_path: null, review_status: 'approved', voided: true, created_at: '2026-12-20T16:01:00Z' },
     ];
   });
@@ -145,6 +150,38 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   ok('Recorded tab shows the scan list hidden and the payments list', await page.evaluate(() => document.getElementById('ps-list').style.display === 'none' && document.getElementById('ps-recorded').style.display !== 'none' && document.getElementById('ps-tab-recorded').classList.contains('active')));
   ok('each payment shows its state: Recorded / To check / Voided', await page.evaluate(() => [...document.querySelectorAll('.ps-rec')].map((c) => c.dataset.state).join() === 'recorded,tocheck,voided'));
   ok('…with amount, check #, clean date and the photo', await page.evaluate(() => { var c = document.querySelector('.ps-rec[data-pid="r1"]'); return /\$300\.00 check #1283/.test(c.textContent) && /Clean Dec 17/.test(c.textContent) && /Recorded/.test(c.textContent) && !!c.querySelector('img'); }));
+  ok('pp04: a To check row shows the reason and the fix buttons', await page.evaluate(() => { var c = document.querySelector('.ps-rec[data-pid="r2"]'); return /the clean is \$205\.00/.test(c.textContent) && !!c.querySelector('.pp-approve') && !!c.querySelector('.pp-fixmenu') && !document.querySelector('.ps-rec[data-pid="r1"] .pp-approve'); }));
+  // pp05: More fixes
+  await page.evaluate(() => {
+    PentaPayments.cleansFor = function(ext) { window.__calls.push(['cleans', ext]); return Promise.resolve([{ id: 'job-dec17', date: '2026-12-17', price: 205 }, { id: 'job-dec03', date: '2026-12-03', price: 200 }]); };
+    PentaPayments.moveTo = function(pid, jid) { window.__calls.push(['move', pid, jid]); return Promise.resolve({ status: 'matched', payment_id: pid, job_id: jid, client_id: 'u-9', client_name: 'Robin Example', date_label: 'Thu, Dec 3', price: 200, amount: 200, reasons: [] }); };
+    window._pentaJobWrite = function(op, a) { window.__calls.push(['jobprice', a.id, a.patch.price, op]); return Promise.resolve({ ok: true }); };
+    PentaClients.filterClients = function(fn) { return [{ id: 'EXT-9', uuid: 'u-9', fn: 'Robin', ln: 'Example' }, { id: 'EXT-8', uuid: 'u-8', fn: 'Sam', ln: 'Other' }].filter(fn); };
+    window.__calls.length = 0;
+  });
+  await page.click('.ps-rec[data-pid="r2"] .pp-fixmenu');
+  const opts = await page.evaluate(() => [...document.querySelectorAll('#pp-fix-menu .pp-opt')].map((b) => b.firstChild.textContent));
+  ok('pp05: More fixes lists every option', opts.join('|') === "Approve as is|Change amount received|Change this clean's price|Different clean / date|Different client|Read the photo again|Void", opts.join('|'));
+  ok('pp05: …and says what is off', await page.evaluate(() => /\$200\.00 received, clean is \$205\.00/.test(document.getElementById('pp-sheet').textContent)));
+  await page.click('#pp-fix-menu .pp-opt:nth-child(5)');
+  await page.fill('#pp-client-search', 'robin');
+  await page.dispatchEvent('#pp-client-search', 'input');
+  ok('pp05: Different client searches by name', await page.evaluate(() => { var r = [...document.querySelectorAll('#pp-client-results .pp-opt')]; return r.length === 1 && /Robin Example/.test(r[0].textContent); }));
+  await page.click('#pp-client-results .pp-opt');
+  await page.waitForFunction(() => document.querySelectorAll('#pp-clean-list .pp-opt').length === 2);
+  ok('pp05: …then lists that client\'s cleans with date and price', await page.evaluate(() => window.__calls.some((c) => c[0] === 'cleans' && c[1] === 'EXT-9') && /Thu, Dec 3 · \$200\.00/.test(document.getElementById('pp-clean-list').textContent)));
+  await page.click('#pp-clean-list .pp-opt:nth-of-type(2)');
+  await page.waitForFunction(() => window.__calls.some((c) => c[0] === 'move'));
+  ok('pp05: picking a clean moves the payment to it and checks it again', await page.evaluate(() => window.__calls.some((c) => c[0] === 'move' && c[1] === 'r2' && c[2] === 'job-dec03') && document.getElementById('pp-sheet').style.display === 'none'));
+  await page.evaluate(() => { window.__calls.length = 0; window.prompt = () => '200'; _ppPayMeta['r2'].jobId = 'job-dec17'; _ppChangePrice('r2'); });
+  await page.waitForFunction(() => window.__calls.some((c) => c[0] === 'move'));
+  ok('pp05: Change this clean\'s price saves the clean, then checks the payment again', await page.evaluate(() => { var c = window.__calls; return c[0][0] === 'jobprice' && c[0][1] === 'job-dec17' && c[0][2] === 200 && c[0][3] === 'update' && c.some((x) => x[0] === 'move' && x[2] === 'job-dec17'); }));
+  await page.evaluate(() => { window.__recorded[1].review_status = 'needs_review'; _ppRenderRecorded(); });
+  await page.waitForFunction(() => !!document.querySelector('.ps-rec[data-pid="r2"] .pp-change'));
+  await page.evaluate(() => { window.__calls.length = 0; window.prompt = () => '200'; window.__recorded[1].review_status = 'approved'; });
+  await page.click('.ps-rec[data-pid="r2"] .pp-change');
+  await page.waitForFunction(() => window.__calls.filter((c) => c[0] === 'recorded').length >= 1 && document.querySelector('.ps-rec[data-pid="r2"]') && document.querySelector('.ps-rec[data-pid="r2"]').dataset.state === 'recorded');
+  ok('pp04: fixing it there approves $200 and the row turns Recorded', await page.evaluate(() => window.__calls.some((c) => c[0] === 'approve' && c[1] === 'r2' && c[2] === 200)));
   ok('a payment with no photo says so', await page.evaluate(() => /No photo/.test(document.querySelector('.ps-rec[data-pid="r3"]').textContent)));
   await page.click('#ps-tab-scans');
   ok('back to Scans', await page.evaluate(() => document.getElementById('ps-list').style.display !== 'none' && document.getElementById('ps-recorded').style.display === 'none'));

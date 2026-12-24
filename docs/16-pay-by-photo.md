@@ -94,3 +94,19 @@ Scan checks has two tabs:
 - **Recorded**: payments from the last 90 days, newest first: photo (tap to
   open), client, amount, check #, clean date, and Recorded / To check /
   Voided. Photos go after 90 days; the payment record stays.
+
+## Fixing a flagged payment (pp04, pp05)
+
+Wherever a payment that needs checking shows (scan card, Recorded tab, Open
+Items > Payments) it has **Approve $X**, **Change amount** and **More
+fixes…**:
+
+- Approve as is / Change amount received: recorded as approved, goes to
+  Grokbot.
+- Change this clean's price: saves the new price on the clean (Grokbot gets
+  the usual price-changed message), then checks the payment again.
+- Different clean / date, Different client: pick the clean; the server
+  (`read-payment-photo` with `{ payment_id, job_id }`, managers only, only
+  for "needs checking") moves the payment and checks it again from what
+  Claire already read. A match is recorded and goes to Grokbot.
+- Read the photo again, Void.
