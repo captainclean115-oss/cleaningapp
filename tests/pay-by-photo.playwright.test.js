@@ -42,6 +42,10 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
     PentaPayments.scanUpload = function(f) { C.push(['upload', f.type]); return Promise.resolve('biz/scan/' + (C.length) + '.jpg'); };
     PentaPayments.listToCheck = function() { return Promise.resolve(window.__toCheck || []); };
     PentaPayments.approve = function(id, amt) { C.push(['approve', id, amt]); return Promise.resolve({}); };
+    PentaPayments.listWaitingScans = function() { return Promise.resolve(window.__waiting || []); };
+    PentaPayments.photoUrls = function(ps) { var o = {}; ps.filter(Boolean).forEach(function(x){ o[x] = 'data:image/png;base64,iVBORw0KGgo='; }); return Promise.resolve(o); };
+    PentaPayments.removeScan = function(pth) { C.push(['remove', pth]); return Promise.resolve(); };
+    PentaPayments.listRecorded = function() { C.push(['recorded']); return Promise.resolve(window.__recorded || []); };
     try { jobs.push({ id: 'job-probe-1', clientId: 'E-PROBE', clientName: 'Example, Pat', price: 180 }); } catch (e) { window.jobs = [{ id: 'job-probe-1', clientId: 'E-PROBE', price: 180 }]; }
   });
 
@@ -114,6 +118,36 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await page.waitForFunction(() => !document.querySelector('#ps-list .ps-card[data-state="pick"]') && !document.querySelector('#ps-list .ps-card[data-state="reading"]'));
   ok('picking a clean reads it again for that clean, same photo', await page.evaluate(() => { var r = window.__calls.filter((c) => c[0] === 'read').pop(); var first = window.__calls.filter((c) => c[0] === 'read')[1]; return r[1].job_id === 'job-a' && r[1].photo_path === first[1].photo_path; }));
   ok('…and shows Claire\'s reason when it needs checking', await page.evaluate(() => /doesn't match Robin Example/.test(document.querySelector('.ps-card[data-state="needs_review"]').textContent)));
+
+  // ── pp03: photos come back after closing; Recorded tab ──
+  await page.evaluate(() => { closePayScanView(); window.__calls.length = 0; window.__waiting = [{ path: 'biz/scan/old-1.jpg', created_at: '2026-12-24T15:01:14Z' }]; openPayScanView(); });
+  await page.waitForFunction(() => !!document.querySelector('#ps-list .ps-card[data-state="waiting"]'), null, { timeout: 5000 });
+  ok('a scan photo not yet recorded comes back when the screen opens again', await page.evaluate(() => { var c = document.querySelector('.ps-card[data-state="waiting"]'); return /Not recorded yet/.test(c.textContent) && !!c.querySelector('.ps-reread') && /Delete photo/.test(c.querySelector('.ps-skip').textContent) && !!c.querySelector('img'); }));
+  ok('…once, not again on the next open', await page.evaluate(async () => { closePayScanView(); openPayScanView(); await new Promise((r) => setTimeout(r, 150)); return document.querySelectorAll('.ps-card[data-state="waiting"]').length === 1; }));
+  await page.evaluate(() => { window.__readAnswer = { status: 'matched', amount: 300, client_name: 'Pat Example', date_label: 'Thu, Dec 17', seen: { amount: 300, kind: 'check' } }; });
+  await page.click('.ps-card[data-state="waiting"] .ps-reread');
+  await page.waitForFunction(() => !document.querySelector('.ps-card[data-state="waiting"]') && !document.querySelector('#ps-list .ps-card[data-state="reading"]'));
+  ok('Read again sends that same photo to Claire', await page.evaluate(() => { var r = window.__calls.filter((c) => c[0] === 'read').pop(); return r && r[1].photo_path === 'biz/scan/old-1.jpg' && !r[1].job_id && !window.__calls.some((c) => c[0] === 'upload'); }));
+  await page.evaluate(() => { window.__waiting = [{ path: 'biz/scan/old-2.jpg', created_at: '2026-12-24T15:01:32Z' }]; closePayScanView(); openPayScanView(); window.confirm = () => true; });
+  await page.waitForFunction(() => !!document.querySelector('.ps-card[data-state="waiting"]'));
+  await page.click('.ps-card[data-state="waiting"] .ps-skip');
+  await page.waitForFunction(() => !document.querySelector('.ps-card[data-state="waiting"]'));
+  ok('Delete photo removes the photo from storage', await page.evaluate(() => window.__calls.some((c) => c[0] === 'remove' && c[1] === 'biz/scan/old-2.jpg')));
+  await page.evaluate(() => {
+    window.__recorded = [
+      { id: 'r1', client_id: 'u-none', job_id: 'j1', job_date: '2026-12-17', amount: 300, method: 'check', check_number: '1283', photo_path: 'biz/scan/a.jpg', review_status: 'matched', voided: false, created_at: '2026-12-24T16:00:00Z' },
+      { id: 'r2', client_id: 'u-none', job_id: 'j2', job_date: '2026-12-17', amount: 200, method: 'check', check_number: '1870', photo_path: 'biz/scan/b.jpg', review_status: 'needs_review', voided: false, created_at: '2026-12-24T16:01:00Z' },
+      { id: 'r3', client_id: 'u-none', job_id: null, amount: 95, method: 'cash', photo_path: null, review_status: 'approved', voided: true, created_at: '2026-12-20T16:01:00Z' },
+    ];
+  });
+  await page.click('#ps-tab-recorded');
+  await page.waitForFunction(() => document.querySelectorAll('#ps-recorded .ps-rec').length === 3, null, { timeout: 5000 });
+  ok('Recorded tab shows the scan list hidden and the payments list', await page.evaluate(() => document.getElementById('ps-list').style.display === 'none' && document.getElementById('ps-recorded').style.display !== 'none' && document.getElementById('ps-tab-recorded').classList.contains('active')));
+  ok('each payment shows its state: Recorded / To check / Voided', await page.evaluate(() => [...document.querySelectorAll('.ps-rec')].map((c) => c.dataset.state).join() === 'recorded,tocheck,voided'));
+  ok('…with amount, check #, clean date and the photo', await page.evaluate(() => { var c = document.querySelector('.ps-rec[data-pid="r1"]'); return /\$300\.00 check #1283/.test(c.textContent) && /Clean Dec 17/.test(c.textContent) && /Recorded/.test(c.textContent) && !!c.querySelector('img'); }));
+  ok('a payment with no photo says so', await page.evaluate(() => /No photo/.test(document.querySelector('.ps-rec[data-pid="r3"]').textContent)));
+  await page.click('#ps-tab-scans');
+  ok('back to Scans', await page.evaluate(() => document.getElementById('ps-list').style.display !== 'none' && document.getElementById('ps-recorded').style.display === 'none'));
   await page.evaluate(() => closePayScanView());
 
   // ── Open Items > Payments ──

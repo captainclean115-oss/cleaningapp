@@ -3302,6 +3302,8 @@ html.pre-auth #filter-row { display: none !important; }
 #pay-scan-view.active { display: flex; }
 #pay-scan-view .mr-title { font-size: 17px; font-weight: 700; }
 #pay-scan-view .mr-subtitle { font-size: 12px; color: var(--muted); cursor: pointer; }
+#pay-scan-view .ps-tab { flex:1; background:none; border:none; color:var(--muted); font:600 13px 'DM Sans',sans-serif; padding:12px 0; cursor:pointer; border-bottom:2px solid transparent; }
+#pay-scan-view .ps-tab.active { color:var(--text); border-bottom-color:#15803d; }
 #open-items-view .mr-title { font-size: 17px; font-weight: 700; }
 #open-items-view .mr-subtitle { font-size: 12px; color: var(--muted); }
 .oi-tabs {
@@ -16016,6 +16018,50 @@ window.PentaPayments = (function() {
     if (res.error) { console.warn('[PentaPayments] listToCheck error', res.error); return []; }
     return res.data || [];
   }
+  // pp03: payments from the last `days` days, newest first, with clean dates.
+  async function listRecorded(days) {
+    var sb = _sb(); var bid = _bid(); if (!sb || !bid) return [];
+    var since = new Date(Date.now() - (days || 90) * 86400000).toISOString();
+    var res = await sb.from('payments').select('id, client_id, job_id, amount, method, check_number, photo_path, review_status, voided, created_at, received_at, memo')
+      .eq('business_id', bid).gte('created_at', since).order('created_at', { ascending: false }).limit(300);
+    if (res.error) { console.warn('[PentaPayments] listRecorded error', res.error); return []; }
+    var rows = res.data || [];
+    var jobIds = rows.map(function(r){ return r.job_id; }).filter(Boolean);
+    if (jobIds.length) {
+      var jr = await sb.from('jobs').select('id, date').in('id', jobIds);
+      var dates = {};
+      (jr.data || []).forEach(function(j){ dates[j.id] = j.date; });
+      rows.forEach(function(r){ r.job_date = dates[r.job_id] || null; });
+    }
+    return rows;
+  }
+  // pp03: scan photos that aren't a payment yet (the server deletes them after 2 days).
+  async function listWaitingScans() {
+    var sb = _sb(); var bid = _bid(); if (!sb || !bid) return [];
+    var ls = await sb.storage.from(BUCKET).list(bid + '/scan', { limit: 100, sortBy: { column: 'created_at', order: 'desc' } });
+    if (ls.error) { console.warn('[PentaPayments] listWaitingScans error', ls.error); return []; }
+    var files = (ls.data || []).filter(function(f){ return f && f.name && /\.(jpe?g|png|webp)$/i.test(f.name); })
+      .map(function(f){ return { path: bid + '/scan/' + f.name, created_at: f.created_at || null }; });
+    if (!files.length) return [];
+    var used = await sb.from('payments').select('photo_path').eq('business_id', bid).in('photo_path', files.map(function(f){ return f.path; }));
+    var taken = {};
+    (used.data || []).forEach(function(p){ taken[p.photo_path] = 1; });
+    return files.filter(function(f){ return !taken[f.path]; });
+  }
+  async function removeScan(path) {
+    var sb = _sb(); var bid = _bid(); if (!sb || !bid) throw new Error('No connection');
+    if (String(path).indexOf(bid + '/scan/') !== 0) throw new Error('Not a scan photo');
+    var r = await sb.storage.from(BUCKET).remove([path]);
+    if (r.error) throw r.error;
+  }
+  async function photoUrls(paths) {
+    var sb = _sb(); var out = {};
+    var list = (paths || []).filter(Boolean);
+    if (!sb || !list.length) return out;
+    var r = await sb.storage.from(BUCKET).createSignedUrls(list, 3600);
+    (r.data || []).forEach(function(x){ if (x && x.path && x.signedUrl) out[x.path] = x.signedUrl; });
+    return out;
+  }
   async function approve(paymentId, amount) {
     var sb = _sb(); if (!sb) throw new Error('No connection');
     var patch = { review_status: 'approved' };
@@ -16029,6 +16075,10 @@ window.PentaPayments = (function() {
     readPhoto: readPhoto,
     scanUpload: scanUpload,
     listToCheck: listToCheck,
+    listRecorded: listRecorded,
+    listWaitingScans: listWaitingScans,
+    removeScan: removeScan,
+    photoUrls: photoUrls,
     approve: approve,
     record: record,
     listForClient: listForClient,
@@ -60963,8 +61013,66 @@ function openPayScanView() {
   var v = document.getElementById('pay-scan-view'); if (!v) return;
   v.classList.add('active'); v.setAttribute('aria-hidden', 'false');
   document.body.classList.add('overlay-open');
+  _ppSetScanTab(_ppScanTab);
   _ppRenderScans();
   _ppRefreshToCheckCount();
+  _ppLoadWaitingScans();
+}
+var _ppScanTab = 'scans';
+function _ppSetScanTab(t) {
+  _ppScanTab = t === 'recorded' ? 'recorded' : 'scans';
+  ['scans', 'recorded'].forEach(function(x){
+    var b = document.getElementById('ps-tab-' + x); if (b) b.classList.toggle('active', x === _ppScanTab);
+  });
+  var a = document.getElementById('ps-list'), r = document.getElementById('ps-recorded');
+  if (a) a.style.display = _ppScanTab === 'scans' ? '' : 'none';
+  if (r) r.style.display = _ppScanTab === 'recorded' ? '' : 'none';
+  if (_ppScanTab === 'recorded') _ppRenderRecorded();
+}
+// Scan photos that never became a payment (closed the screen, another
+// phone, or "no clean fits"): bring them back so nothing is lost.
+async function _ppLoadWaitingScans() {
+  var files = [];
+  try { files = await window.PentaPayments.listWaitingScans(); } catch (e) { return; }
+  var have = {};
+  _ppScans.forEach(function(x){ if (x.path) have[x.path] = 1; });
+  var add = files.filter(function(f){ return !have[f.path]; });
+  if (!add.length) return;
+  var urls = {};
+  try { urls = await window.PentaPayments.photoUrls(add.map(function(f){ return f.path; })); } catch (e) {}
+  add.forEach(function(f){
+    _ppScans.push({ id: 'w' + f.path.split('/').pop().replace(/\W/g, ''), state: 'waiting', thumb: urls[f.path] || null, res: null, path: f.path, at: f.created_at });
+  });
+  _ppRenderScans();
+}
+async function _ppRenderRecorded() {
+  var box = document.getElementById('ps-recorded'); if (!box) return;
+  box.innerHTML = '<div style="padding:24px 8px;text-align:center;color:var(--muted);font-size:13px">Loading…</div>';
+  var rows = [];
+  try { rows = await window.PentaPayments.listRecorded(90); } catch (e) {}
+  if (!rows.length) { box.innerHTML = '<div style="padding:24px 8px;text-align:center;color:var(--muted);font-size:13px">No payments recorded in the last 90 days.</div>'; return; }
+  var urls = {};
+  try { urls = await window.PentaPayments.photoUrls(rows.map(function(r){ return r.photo_path; })); } catch (e) {}
+  var methodLabels = { cash:'cash', check:'check', venmo:'Venmo', zelle:'Zelle', credit_card:'card', other:'other' };
+  var day = function(d){ try { return new Date(String(d).length === 10 ? d + 'T12:00:00' : d).toLocaleDateString([], { month:'short', day:'numeric' }); } catch (e) { return ''; } };
+  box.innerHTML = '<div style="font-size:12px;color:var(--muted);margin:2px 0 10px">Last 90 days. Photos are deleted after 90 days; the record stays.</div>'
+    + rows.map(function(p){
+      var label = methodLabels[p.method] || p.method || '';
+      if (p.method === 'check' && p.check_number) label += ' #' + p.check_number;
+      var st = p.voided ? ['Voided', 'var(--muted)', 'voided']
+        : (p.review_status === 'needs_review' || p.review_status === 'reading') ? ['To check', '#b45309', 'tocheck']
+        : ['Recorded', '#15803d', 'recorded'];
+      var url = p.photo_path && urls[p.photo_path];
+      return '<div class="ps-rec" data-state="' + st[2] + '" data-pid="' + _ppEsc(p.id) + '" style="display:flex;gap:12px;align-items:center;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:10px 12px;margin-bottom:8px' + (p.voided ? ';opacity:.6' : '') + '">'
+        + (url ? '<img src="' + _ppEsc(url) + '" alt="" onclick="_mgrOpenPaymentPhoto(\'' + _ppEsc(p.photo_path) + '\')" style="width:56px;height:56px;object-fit:cover;border-radius:8px;flex:0 0 auto;cursor:pointer">'
+               : '<div style="width:56px;height:56px;border-radius:8px;background:var(--surface2);flex:0 0 auto;display:flex;align-items:center;justify-content:center;color:var(--muted);font-size:11px">No photo</div>')
+        + '<div style="flex:1;min-width:0">'
+        +   '<div style="display:flex;justify-content:space-between;gap:8px"><div style="font-size:14px;font-weight:700;overflow:hidden;text-overflow:ellipsis;white-space:nowrap">' + _ppEsc(_ppClientName(p.client_id)) + '</div>'
+        +   '<div style="font-size:12px;font-weight:700;color:' + st[1] + ';flex:0 0 auto">' + st[0] + '</div></div>'
+        +   '<div style="font-size:13px;margin-top:2px">' + _ppMoney(p.amount) + ' ' + _ppEsc(label) + '</div>'
+        +   '<div style="font-size:12px;color:var(--muted);margin-top:2px">' + (p.job_date ? 'Clean ' + _ppEsc(day(p.job_date)) + ' · ' : '') + 'logged ' + _ppEsc(day(p.created_at || p.received_at)) + '</div>'
+        + '</div></div>';
+    }).join('');
 }
 function closePayScanView() {
   var v = document.getElementById('pay-scan-view'); if (!v) return;
@@ -61000,14 +61108,31 @@ async function _ppRunScan(item, file, jobId) {
   }
   _ppRenderScans();
   _ppRefreshToCheckCount();
+  if (_ppScanTab === 'recorded') _ppRenderRecorded();
 }
 function _ppPickClean(itemId, jobId) {
   var item = _ppScans.find(function(x){ return x.id === itemId; }); if (!item) return;
   _ppRunScan(item, null, jobId);
 }
-function _ppSkipScan(itemId) {
+async function _ppSkipScan(itemId) {
+  var item = _ppScans.find(function(x){ return x.id === itemId; });
+  if (item && item.path) {
+    if (!confirm('Delete this photo? It is not recorded as a payment.')) return;
+    try { await window.PentaPayments.removeScan(item.path); }
+    catch (e) { alert('Could not delete it: ' + ((e && e.message) || e)); return; }
+  }
   _ppScans = _ppScans.filter(function(x){ return x.id !== itemId; });
   _ppRenderScans();
+}
+function _ppRereadScan(itemId) {
+  var item = _ppScans.find(function(x){ return x.id === itemId; }); if (!item || !item.path) return;
+  _ppRunScan(item, null);
+}
+function _ppScanButtons(it) {
+  var b = 'margin:8px 14px 0 0;background:none;border:none;font:700 12px DM Sans,sans-serif;cursor:pointer;padding:4px 0;';
+  var id = _ppEsc(it.id);
+  return '<div>' + (it.path ? '<button class="ps-reread" onclick="_ppRereadScan(\'' + id + '\')" style="' + b + 'color:#15803d">Read again</button>' : '')
+    + '<button class="ps-skip" onclick="_ppSkipScan(\'' + id + '\')" style="' + b + 'color:var(--muted)">' + (it.path ? 'Delete photo' : 'Skip') + '</button></div>';
 }
 function _ppScanCardHtml(it) {
   var r = it.res || {}, seen = r.seen || {};
@@ -61027,13 +61152,18 @@ function _ppScanCardHtml(it) {
     extra = (c.length ? c.map(function(k){
       return '<button class="ps-pick" onclick="_ppPickClean(\'' + _ppEsc(it.id) + '\',\'' + _ppEsc(k.job_id) + '\')" style="display:block;width:100%;text-align:left;margin-top:6px;padding:10px 12px;border-radius:10px;border:1px solid var(--border);background:var(--surface2);color:var(--text);font:600 13px DM Sans,sans-serif;cursor:pointer">'
         + _ppEsc(k.client_name) + ' · ' + _ppEsc(k.date_label) + (k.price != null ? ' · ' + _ppMoney(k.price) : '') + '</button>';
-    }).join('') : '<div style="font-size:12px;color:var(--muted);margin-top:4px">Claire found no clean that fits. Record it from the client\'s clean instead.</div>')
-      + '<button onclick="_ppSkipScan(\'' + _ppEsc(it.id) + '\')" style="margin-top:8px;background:none;border:none;color:var(--muted);font:600 12px DM Sans,sans-serif;cursor:pointer;padding:4px 0">Skip this photo</button>';
+    }).join('') : '<div style="font-size:12px;color:var(--muted);margin-top:4px">Claire found no clean that fits.</div>')
+      + _ppScanButtons(it);
   }
-  else if (it.state === 'unreadable') { head = 'Claire couldn\'t read this photo. Try again with more light.'; color = '#b91c1c'; }
-  else { head = 'Didn\'t work: ' + (r.error || 'try again'); color = '#b91c1c'; }
+  else if (it.state === 'waiting') {
+    head = 'Not recorded yet'; color = '#2A2840';
+    extra = '<div style="font-size:12px;color:var(--muted);margin-top:2px">Scanned' + (it.at ? ' ' + _ppEsc(new Date(it.at).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' })) : '') + '. Deleted after 2 days if not recorded.</div>'
+      + _ppScanButtons(it);
+  }
+  else if (it.state === 'unreadable') { head = 'Claire couldn\'t read this photo. Try again with more light.'; color = '#b91c1c'; extra = _ppScanButtons(it); }
+  else { head = 'Didn\'t work: ' + (r.error || 'try again'); color = '#b91c1c'; extra = it.path ? _ppScanButtons(it) : ''; }
   return '<div class="ps-card" data-state="' + _ppEsc(it.state) + '" style="display:flex;gap:12px;background:var(--surface);border:1px solid var(--border);border-radius:14px;padding:12px;margin-bottom:10px">'
-    + (it.thumb ? '<img src="' + _ppEsc(it.thumb) + '" alt="" style="width:64px;height:64px;object-fit:cover;border-radius:8px;flex:0 0 auto">' : '')
+    + (it.thumb ? '<img src="' + _ppEsc(it.thumb) + '" alt=""' + (it.path ? ' onclick="_mgrOpenPaymentPhoto(\'' + _ppEsc(it.path) + '\')"' : '') + ' style="width:64px;height:64px;object-fit:cover;border-radius:8px;flex:0 0 auto;cursor:pointer">' : '')
     + '<div style="flex:1;min-width:0"><div style="font-size:14px;font-weight:700;color:' + color + '">' + _ppEsc(head) + '</div>'
     + (it.state !== 'reading' && what.trim() && it.state !== 'error' ? '<div style="font-size:12px;color:var(--muted);margin-top:2px">Claire read: ' + _ppEsc(what) + '</div>' : '')
     + extra + '</div></div>';
@@ -61048,6 +61178,8 @@ window.closePayScanView = closePayScanView;
 window.scanNextCheck = scanNextCheck;
 window._ppPickClean = _ppPickClean;
 window._ppSkipScan = _ppSkipScan;
+window._ppRereadScan = _ppRereadScan;
+window._ppSetScanTab = _ppSetScanTab;
 
 // pp01: Open Items > Payments: what Claire flagged or hasn't read.
 function _ppClientName(uuid) {
@@ -72948,7 +73080,12 @@ function _p3dPage(dir) {
   <div style="padding:14px 16px 6px;flex:0 0 auto">
     <button id="ps-scan-btn" onclick="scanNextCheck()" type="button" style="width:100%;padding:16px;border-radius:14px;border:none;background:#15803d;color:#fff;font:700 16px 'DM Sans',sans-serif;cursor:pointer">📷 Scan a check</button>
   </div>
+  <div class="oi-tabs" id="ps-tabs" style="background:none;border-bottom:1px solid var(--border)">
+    <button id="ps-tab-scans" onclick="_ppSetScanTab('scans')" type="button" class="ps-tab">Scans</button>
+    <button id="ps-tab-recorded" onclick="_ppSetScanTab('recorded')" type="button" class="ps-tab">Recorded</button>
+  </div>
   <div id="ps-list" style="flex:1;overflow-y:auto;padding:8px 16px 32px"></div>
+  <div id="ps-recorded" style="flex:1;overflow-y:auto;padding:8px 16px 32px;display:none"></div>
 </div>
 
 <div id="open-items-view" data-permission-role="manager" aria-hidden="true">
