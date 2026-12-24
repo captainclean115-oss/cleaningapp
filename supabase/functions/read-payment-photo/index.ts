@@ -5,6 +5,11 @@
 //   POST { payment_id }            a crew member's "Receive payment" photo for
 //                                  one clean (the payment row already exists as
 //                                  'reading'). Their own payment, or a manager.
+//   POST { payment_id, job_id }    owner / admin / manager "Fix": move a
+//                                  payment that needs checking to another
+//                                  clean (or client) and check it again
+//                                  against that clean, from what Claire
+//                                  already read (no new read).
 //   POST { photo_path, job_id? }   owner / admin / manager "$ Scan checks":
 //                                  photo uploaded to <business>/scan/<id>.jpg.
 //                                  Claire finds the client and clean from the
@@ -155,6 +160,10 @@ Deno.serve(async (req) => {
   const scanPath = typeof body.photo_path === "string" ? body.photo_path : "";
   const pickedJob = typeof body.job_id === "string" ? body.job_id : "";
   if (paymentId && !UUID.test(paymentId)) return json(400, { error: "Bad payment_id" });
+  if (paymentId && pickedJob) {
+    if (!isManager) return json(403, { error: "Only an owner or manager can move a payment" });
+    if (!UUID.test(pickedJob)) return json(400, { error: "Bad job_id" });
+  }
   if (!paymentId) {
     if (!isManager) return json(403, { error: "Only an owner or manager can scan checks" });
     if (!new RegExp(`^${bid}/scan/[0-9a-f-]{36}\\.(jpg|jpeg|png|webp)$`, "i").test(scanPath)) return json(400, { error: "photo_path required" });
@@ -195,6 +204,34 @@ Deno.serve(async (req) => {
   }
 
   try {
+    // ───────── manager: move a flagged payment to another clean ─────────
+    if (paymentId && pickedJob) {
+      const { data: pay } = await admin.from("payments").select("id, amount, review_status, voided, ocr_results")
+        .eq("id", paymentId).eq("business_id", bid).maybeSingle();
+      if (!pay) return json(404, { error: "Payment not found" });
+      if (pay.voided) return json(409, { error: "This payment was voided" });
+      if (pay.review_status !== "needs_review") return json(409, { error: "Only a payment that needs checking can be moved" });
+      const { data: j } = await admin.from("jobs").select("id, client_id, date, price").eq("id", pickedJob).eq("business_id", bid).maybeSingle();
+      if (!j) return json(404, { error: "That clean wasn't found" });
+      const { data: cs } = await admin.from("clients").select("id, first_name, last_name")
+        .eq("business_id", bid).eq("external_id", j.client_id).is("deleted_at", null).limit(1);
+      const c = cs?.[0];
+      if (!c) return json(404, { error: "That clean's client wasn't found" });
+      const price = j.price != null ? Number(j.price) : null;
+      const read = pay.ocr_results ? cleanRead(pay.ocr_results as Record<string, unknown>) : null;
+      const { status, reasons } = read
+        ? decide(read, { price, firstName: c.first_name, lastName: c.last_name, today })
+        : { status: "needs_review" as const, reasons: ["Claire hasn't read this photo yet. Tap Read again."] };
+      const { error: upErr } = await admin.from("payments").update({
+        client_id: c.id, job_id: j.id, expected_amount: price,
+        review_status: status, review_reasons: reasons.length ? reasons : null,
+        ocr_status: status === "matched" ? "verified" : "mismatch",
+      }).eq("id", pay.id).eq("business_id", bid);
+      if (upErr) throw upErr;
+      console.log(`[read-payment-photo] moved business=${bid} payment=${pay.id} status=${status}`);
+      return json(200, { status, reasons, payment_id: pay.id, job_id: j.id, client_id: c.id, amount: Number(pay.amount), client_name: fullName(c), date_label: dateLabel(j.date), price });
+    }
+
     // ───────── crew photo for one clean ─────────
     if (paymentId) {
       const { data: pay } = await admin.from("payments")
@@ -296,7 +333,7 @@ Deno.serve(async (req) => {
     if (status === "needs_review") await alert(ins.id, fullName(pick.client), reasons);
     console.log(`[read-payment-photo] scan business=${bid} payment=${ins.id} status=${status}`);
     return json(200, {
-      status, seen, reasons, payment_id: ins.id, amount: row.amount, client_name: fullName(pick.client),
+      status, seen, reasons, payment_id: ins.id, job_id: pick.job.id, client_id: pick.client.id, amount: row.amount, client_name: fullName(pick.client),
       date_label: dateLabel(pick.job.date), price: pick.job.price,
     });
   } catch (e) {
