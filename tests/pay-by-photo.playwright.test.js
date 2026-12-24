@@ -58,7 +58,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   ok('Receive Payment opens the camera, not the old form', await page.evaluate(() => {
     var i = document.getElementById('pp-camera');
     return !!i && i.type === 'file' && i.getAttribute('capture') === 'environment' && /image/.test(i.accept)
-      && getComputedStyle(document.getElementById('job-payment-modal')).display === 'none';
+      && getComputedStyle(document.getElementById('job-payment-modal')).display === 'none' && getComputedStyle(i).display !== 'none';
   }));
   await page.setInputFiles('#pp-camera', { name: 'IMG_0001.png', mimeType: 'image/png', buffer: PNG });
   await page.waitForFunction(() => { var s = document.getElementById('pp-status'); return s && s.dataset.status; }, null, { timeout: 8000 });
@@ -100,12 +100,13 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
     window.__readAnswer = function(b) { if (b.job_id) return { status: 'needs_review', amount: 150, client_name: 'Robin Example', date_label: 'Tue, Dec 22', reasons: ['Name on the check (The Examples) doesn\'t match Robin Example.'], payment_id: 'pay-flag-1', price: 150, seen: { amount: 150, kind: 'check' } }; return answers.shift(); };
     openPayScanView();
   });
+  ok('pp07: the scan button is a label for a real camera input (opens natively on iPhone, no script click)', await page.evaluate(() => { var b = document.getElementById('ps-scan-btn'), i = document.getElementById('ps-scan-input'); return b.tagName === 'LABEL' && b.htmlFor === 'ps-scan-input' && i.type === 'file' && i.getAttribute('capture') === 'environment' && /image/.test(i.accept) && getComputedStyle(i).display !== 'none'; }));
+  ok('pp07: tapping it opens the camera', await (async () => { const w = page.waitForEvent('filechooser', { timeout: 3000 }).then(() => true, () => false); await page.click('#ps-scan-btn'); return w; })());
   ok('Scan checks opens with a big scan button', await page.evaluate(() => document.getElementById('pay-scan-view').classList.contains('active') && /Scan a check/.test(document.getElementById('ps-scan-btn').textContent)));
   await page.waitForFunction(() => document.getElementById('ps-tocheck').dataset.count === '1');
   ok('shows how many payments are waiting to be checked', await page.evaluate(() => document.getElementById('ps-tocheck').textContent === '1 to check ›'));
   for (let i = 0; i < 3; i++) {
-    await page.click('#ps-scan-btn');
-    await page.setInputFiles('#pp-camera', { name: 's' + i + '.png', mimeType: 'image/png', buffer: PNG });
+    await page.setInputFiles('#ps-scan-input', { name: 's' + i + '.png', mimeType: 'image/png', buffer: PNG });
     await page.waitForFunction((k) => document.querySelectorAll('#ps-list .ps-card').length === k && !document.querySelector('#ps-list .ps-card[data-state="reading"]'), i + 1, { timeout: 8000 });
   }
   const states = await page.evaluate(() => [...document.querySelectorAll('#ps-list .ps-card')].map((c) => c.dataset.state));
@@ -199,8 +200,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   });
   ok('pp06: no total showing before any check is scanned', await page.evaluate(() => document.getElementById('ps-total').style.display === 'none'));
   for (let i = 0; i < 4; i++) {
-    await page.click('#ps-scan-btn');
-    await page.setInputFiles('#pp-camera', { name: 't' + i + '.png', mimeType: 'image/png', buffer: PNG });
+    await page.setInputFiles('#ps-scan-input', { name: 't' + i + '.png', mimeType: 'image/png', buffer: PNG });
     await page.waitForFunction((k) => document.querySelectorAll('#ps-list .ps-card').length >= k && !document.querySelector('#ps-list .ps-card[data-state="reading"]'), i + 1, { timeout: 8000 });
   }
   ok('pp06: adds up every check Claire read (also one already logged), not the unreadable photo', await page.evaluate(() => document.getElementById('ps-total-count').textContent === '3 checks' && document.getElementById('ps-total-sum').textContent === '$650.50'), await page.evaluate(() => document.getElementById('ps-total').textContent));
