@@ -80,6 +80,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await page.evaluate(() => { currentLang = 'en'; _ppCloseSheet(); });
 
   // ── manager scan ──
+  ok('the old demo Payments icon is gone; only the scan one is left', await page.evaluate(() => !HOME_APPS.some((x) => x.id === 'payments') && HOME_APPS.filter((x) => x.label === 'Payments').length === 1));
   ok('"$ Payments" tile on the home screen (manager permission)', await page.evaluate(() => {
     var a = HOME_APPS.find((x) => x.id === 'payscan');
     return !!a && a.label === 'Payments' && a.permKey === 'payments_icon' && /M17 5H9\.5/.test(a.iconHtml);
