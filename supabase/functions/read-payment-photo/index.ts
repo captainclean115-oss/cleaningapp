@@ -103,13 +103,27 @@ async function readPhoto(admin: Db, path: string): Promise<{ read: PhotoRead | n
   try { return { read: cleanRead(JSON.parse(out)) }; } catch { return { read: null, why: "Claire couldn't read the photo." }; }
 }
 
+// The API returns at most 1,000 rows a call: read every page.
+// deno-lint-ignore no-explicit-any
+async function allRows(make: () => any, max = 20000): Promise<any[]> {
+  // deno-lint-ignore no-explicit-any
+  const out: any[] = [];
+  for (let from = 0; from < max; from += 1000) {
+    const { data, error } = await make().order("id").range(from, from + 999);
+    if (error) throw error;
+    out.push(...(data || []));
+    if (!data || data.length < 1000) break;
+  }
+  return out;
+}
+
 async function livePayments(admin: Db, bid: string, exceptId: string | null): Promise<PaymentLite[]> {
   const since = new Date(Date.now() - 180 * 86400000).toISOString();
-  let q = admin.from("payments").select("id, client_id, job_id, job_ids, amount, method, check_number, check_date")
-    .eq("business_id", bid).eq("voided", false).gte("created_at", since).or("review_status.is.null,review_status.neq.reading").limit(5000);
-  if (exceptId) q = q.neq("id", exceptId);
-  const { data } = await q;
-  return (data || []) as PaymentLite[];
+  return (await allRows(() => {
+    const q = admin.from("payments").select("id, client_id, job_id, job_ids, amount, method, check_number, check_date")
+      .eq("business_id", bid).eq("voided", false).gte("created_at", since).or("review_status.is.null,review_status.neq.reading");
+    return exceptId ? q.neq("id", exceptId) : q;
+  })) as PaymentLite[];
 }
 
 // Photos past their 90 days, and scans never matched to a clean (2 days).
@@ -295,9 +309,9 @@ Deno.serve(async (req) => {
 
     const since = new Date(Date.parse(today + "T00:00:00Z") - 45 * 86400000).toISOString().slice(0, 10);
     const until = new Date(Date.parse(today + "T00:00:00Z") + AHEAD_DAYS * 86400000).toISOString().slice(0, 10);
-    const [{ data: cl }, { data: jb }, existing] = await Promise.all([
-      admin.from("clients").select("id, external_id, first_name, last_name, address").eq("business_id", bid).is("deleted_at", null).limit(10000),
-      admin.from("jobs").select("id, client_id, date, time, price, status").eq("business_id", bid).gte("date", since).lte("date", until).limit(10000),
+    const [cl, jb, existing] = await Promise.all([
+      allRows(() => admin.from("clients").select("id, external_id, first_name, last_name, address").eq("business_id", bid).is("deleted_at", null)),
+      allRows(() => admin.from("jobs").select("id, client_id, date, time, price, status").eq("business_id", bid).gte("date", since).lte("date", until)),
       livePayments(admin, bid, null),
     ]);
     const clients = (cl || []) as ClientLite[];
