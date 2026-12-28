@@ -35282,14 +35282,16 @@ async function _teamHoursAfterLunchToggle(team, dateStr) {
   try {
     detail.gps = _computeGpsHoursFromTrips(detail.trips, team, dateStr);
     _teamHoursRenderGpsTimeline(detail, team, dateStr);
+    if (detail.gps.available) {
+      var lunchEl = document.getElementById('team-hours-lunch');
+      if (lunchEl) lunchEl.value = String(detail.gps.lunchMin || 0);
+    }
     if (overlay.dataset.userEdited !== 'true' && detail.gps.available) {
       var tz = _pentaBusinessTimezone();
       var startEl = document.getElementById('team-hours-start');
       var endEl = document.getElementById('team-hours-end');
-      var lunchEl = document.getElementById('team-hours-lunch');
       if (startEl) startEl.value = _bizHM(detail.gps.start, tz);
       if (endEl) endEl.value = _bizHM(detail.gps.end, tz);
-      if (lunchEl) lunchEl.value = String(detail.gps.lunchMin || 0);
     }
   } catch (e) {
     console.error('[TeamHours] timeline/prefill refresh after lunch toggle failed', e);
@@ -39706,6 +39708,15 @@ async function _toggleLunchOverride(team, dateStr, stopKey, action, addr, durati
         team: team, date: dateStr, stop_address: addr, duration_min: durationMin, lunch_override: 'reversed'
       });
     }
+    try {
+      var _empLunchEl = document.getElementById('emp-hr-lunch');
+      if (_empLunchEl && durationMin) {
+        var _curLunch = parseInt(_empLunchEl.value) || 0;
+        var _newLunch = action === 'exclude' ? Math.max(0, _curLunch - Math.round(durationMin)) : _curLunch + Math.round(durationMin);
+        _empLunchEl.value = String(_newLunch);
+        _empLunchEl.dispatchEvent(new Event('input'));
+      }
+    } catch (e) { console.warn('[_toggleLunchOverride] lunch box update failed (non-fatal)', e); }
     if (typeof renderGPS === 'function') renderGPS();
     if (afterRefreshFn && typeof window[afterRefreshFn] === 'function') {
       try { window[afterRefreshFn](team, dateStr); } catch (e) { console.warn('[_toggleLunchOverride] afterRefreshFn (' + afterRefreshFn + ') threw', e); }

@@ -117,7 +117,9 @@ async function main() {
     await sandbox._teamHoursAfterLunchToggle('B1', '2026-09-10');
     check('Start field keeps Tom\'s typed value, not the new GPS number', els['team-hours-start'].value, '10:15');
     check('End field keeps Tom\'s typed value', els['team-hours-end'].value, '18:00');
-    check('Lunch field keeps Tom\'s typed value', els['team-hours-lunch'].value, '45');
+    // Tom 12/28: a Not lunch tap is an explicit lunch action -- the Lunch
+    // field always follows it, even after typing into the time fields.
+    check('Lunch field follows the Not lunch tap', els['team-hours-lunch'].value, '0');
     check('the recompute still runs (the reference/summary must still update)', calls.some((c) => c[0] === '_computeGpsHoursFromTrips'), true);
     check('the timeline still re-renders (shows the new "GPS says" reference even though fields are untouched)',
       calls.some((c) => c[0] === '_renderGPSStopRow'), true);
