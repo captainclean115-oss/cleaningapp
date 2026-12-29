@@ -114,7 +114,7 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   ok('each scan gets its own result, newest on top', states.join() === 'duplicate,pick,matched', states.join());
   ok('every scan was uploaded as a JPEG and read from its own path', await page.evaluate(() => window.__calls.filter((c) => c[0] === 'upload').every((c) => c[1] === 'image/jpeg') && window.__calls.filter((c) => c[0] === 'read').length === 3 && window.__calls.filter((c) => c[0] === 'read').every((c) => /^biz\/scan\//.test(c[1].photo_path))));
   ok('matched card says what was recorded', await page.evaluate(() => /Recorded \$180\.00 · Pat Example · Wed, Dec 23/.test(document.querySelector('.ps-card[data-state="matched"]').textContent)));
-  ok('duplicate card says the photo was not saved', await page.evaluate(() => /Already logged for Pat Example\. Photo not saved\./.test(document.querySelector('.ps-card[data-state="duplicate"]').textContent)));
+  ok('duplicate card says it is a duplicate, not counted, and has Remove', await page.evaluate(() => { var c = document.querySelector('.ps-card[data-state="duplicate"]'); return /Duplicate: already scanned for Pat Example/.test(c.textContent) && /not in the total/.test(c.textContent) && !!c.querySelector('.ps-dismiss'); }));
   ok('pick card lists the cleans to choose from', await page.evaluate(() => document.querySelectorAll('.ps-card[data-state="pick"] .ps-pick').length === 2));
   await page.click('.ps-card[data-state="pick"] .ps-pick');
   await page.waitForFunction(() => !document.querySelector('#ps-list .ps-card[data-state="pick"]') && !document.querySelector('#ps-list .ps-card[data-state="reading"]'));
@@ -228,19 +228,21 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
     await page.setInputFiles('#ps-scan-input', { name: 't' + i + '.png', mimeType: 'image/png', buffer: PNG });
     await page.waitForFunction((k) => document.querySelectorAll('#ps-list .ps-card').length >= k && !document.querySelector('#ps-list .ps-card[data-state="reading"]'), i + 1, { timeout: 8000 });
   }
-  ok('pp06: adds up every check Claire read (also one already logged), not the unreadable photo', await page.evaluate(() => document.getElementById('ps-total-count').textContent === '3 checks' && document.getElementById('ps-total-sum').textContent === '$650.50'), await page.evaluate(() => document.getElementById('ps-total').textContent));
+  ok('pp06: adds up recorded checks only (not a duplicate or an unreadable photo)', await page.evaluate(() => document.getElementById('ps-total-count').textContent === '2 checks' && document.getElementById('ps-total-sum').textContent === '$500.00'), await page.evaluate(() => document.getElementById('ps-total').textContent));
   await page.evaluate(() => { window.prompt = () => '205'; });
   await page.click('.ps-card[data-state="needs_review"] .pp-change');
-  await page.waitForFunction(() => document.getElementById('ps-total-sum').textContent === '$655.50', null, { timeout: 4000 }).catch(() => {});
-  ok('pp06: Change amount updates that check in the total', await page.evaluate(() => document.getElementById('ps-total-sum').textContent === '$655.50'));
-  ok('pp06: the total stays after closing the screen', await page.evaluate(() => { closePayScanView(); openPayScanView(); return document.getElementById('ps-total-sum').textContent === '$655.50' && document.getElementById('ps-total').style.display !== 'none'; }));
+  await page.waitForFunction(() => document.getElementById('ps-total-sum').textContent === '$505.00', null, { timeout: 4000 }).catch(() => {});
+  ok('pp06: Change amount updates that check in the total', await page.evaluate(() => document.getElementById('ps-total-sum').textContent === '$505.00'));
+  ok('duplicate Remove takes the card away', await page.evaluate(() => { var n = document.querySelectorAll('#ps-list .ps-card').length; document.querySelector('.ps-card[data-state="duplicate"] .ps-dismiss').click(); return document.querySelectorAll('#ps-list .ps-card').length === n - 1 && !document.querySelector('.ps-card[data-state="duplicate"]') && document.getElementById('ps-total-sum').textContent === '$505.00'; }));
+  ok('pp06: the total stays after closing the screen', await page.evaluate(() => { closePayScanView(); openPayScanView(); return document.getElementById('ps-total-sum').textContent === '$505.00' && document.getElementById('ps-total').style.display !== 'none'; }));
+  ok('the total starts at $0 on a new day', await page.evaluate(() => { var k = _ppBatchKey(), keep = localStorage.getItem(k); var a = JSON.parse(keep); a.push({ path: 'old', amount: 999, at: Date.now() - 2 * 86400000 }); localStorage.setItem(k, JSON.stringify(a)); var n = _ppBatchLoad().length; localStorage.setItem(k, keep); return n === 2; }));
   await page.click('#ps-total');
-  ok('pp06: tap the total for the list of checks', await page.evaluate(() => { var l = [...document.querySelectorAll('#pp-batch-tape .pp-tape-line')].map((x) => x.textContent); return l.length === 3 && /Pat Example · #1283\$300\.00/.test(l[0]) && /Robin Example · #1870\$205\.00/.test(l[1]) && document.getElementById('pp-batch-sum').textContent === '$655.50'; }));
+  ok('pp06: tap the total for the list of checks', await page.evaluate(() => { var l = [...document.querySelectorAll('#pp-batch-tape .pp-tape-line')].map((x) => x.textContent); return l.length === 2 && /Pat Example · #1283\$300\.00/.test(l[0]) && /Robin Example · #1870\$205\.00/.test(l[1]) && document.getElementById('pp-batch-sum').textContent === '$505.00'; }));
   await page.evaluate(() => { var now = new Date().toISOString(); window.__recorded = [
     { id: 't1', amount: 300, voided: false, created_at: now }, { id: 't2', amount: 655.5, voided: false, created_at: now },
     { id: 't3', amount: 95, voided: true, created_at: now }, { id: 't4', amount: 50, voided: false, created_at: '2020-01-01T12:00:00Z' }]; _ppBatchToday(); });
   await page.waitForFunction(() => /payments ·/.test(document.getElementById('pp-batch-today').textContent));
-  ok('pp09: the batch also shows everything recorded today on any phone, and the gap', await page.evaluate(() => { var t = document.getElementById('pp-batch-today').textContent; return /2 payments · \$955\.50/.test(t) && /\$300\.00 more than this batch/.test(t); }), await page.evaluate(() => document.getElementById('pp-batch-today').textContent));
+  ok('pp09: the batch also shows everything recorded today on any phone, and the gap', await page.evaluate(() => { var t = document.getElementById('pp-batch-today').textContent; return /2 payments · \$955\.50/.test(t) && /\$450\.50 more than this batch/.test(t); }), await page.evaluate(() => document.getElementById('pp-batch-today').textContent));
   await page.evaluate(() => { window.confirm = () => true; });
   await page.click('#pp-batch-clear');
   ok('pp06: Start over clears the total only', await page.evaluate(() => document.getElementById('ps-total').style.display === 'none' && _ppBatchLoad().length === 0 && !window.__calls.some((c) => c[0] === 'remove')));
