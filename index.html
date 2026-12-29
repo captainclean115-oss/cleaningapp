@@ -61203,11 +61203,20 @@ window._ppScanInputChange = _ppScanInputChange;
 // pp06: batch total (the calculator). Keyed by photo path so a re-read or
 // picking the clean doesn't count a check twice.
 function _ppBatchKey() { var b = ''; try { b = (window.PentaTenant && PentaTenant.current && PentaTenant.current()) || ''; } catch (e) {} return 'pp_batch_' + b; }
-function _ppBatchLoad() { try { var a = JSON.parse(localStorage.getItem(_ppBatchKey()) || '[]'); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
+function _ppBatchLoad() {
+  try {
+    var a = JSON.parse(localStorage.getItem(_ppBatchKey()) || '[]');
+    if (!Array.isArray(a)) return [];
+    var today = new Date().toDateString();
+    return a.filter(function(x){ return x && x.at && new Date(x.at).toDateString() === today; });  // starts at $0 each day
+  } catch (e) { return []; }
+}
 function _ppBatchSave(a) { try { localStorage.setItem(_ppBatchKey(), JSON.stringify(a)); } catch (e) {} _ppRenderBatchTotal(); }
 function _ppBatchAdd(item) {
   var r = item.res || {}, seen = r.seen || {};
   var amt = r.amount != null ? Number(r.amount) : (seen.amount != null ? Number(seen.amount) : null);
+  // Only checks that were really recorded count (not duplicates, unread or unpicked ones).
+  if (['matched', 'needs_review', 'approved'].indexOf(item.state) < 0) { if (item.path) _ppBatchRemove(item.path); return; }
   if (!item.path || !(amt > 0)) return;
   var a = _ppBatchLoad().filter(function(x){ return x.path !== item.path; });
   a.push({ path: item.path, pid: r.payment_id || null, amount: Math.round(amt * 100) / 100,
@@ -61301,6 +61310,13 @@ async function _ppSkipScan(itemId) {
   _ppScans = _ppScans.filter(function(x){ return x.id !== itemId; });
   _ppRenderScans();
 }
+function _ppDismissScan(itemId) {
+  var item = _ppScans.find(function(x){ return x.id === itemId; });
+  if (item && item.path) _ppBatchRemove(item.path);
+  _ppScans = _ppScans.filter(function(x){ return x.id !== itemId; });
+  _ppRenderScans();
+}
+window._ppDismissScan = _ppDismissScan;
 function _ppRereadScan(itemId) {
   var item = _ppScans.find(function(x){ return x.id === itemId; }); if (!item || !item.path) return;
   _ppRunScan(item, null);
@@ -61325,7 +61341,12 @@ function _ppScanCardHtml(it) {
   }
   else if (it.state === 'approved') { head = '✓ Approved ' + _ppMoney(r.amount) + ' · ' + (r.client_name || '') + ' · ' + (r.date_label || ''); color = '#15803d'; }
   else if (it.state === 'voided') { head = 'Voided · ' + (r.client_name || ''); color = 'var(--muted)'; }
-  else if (it.state === 'duplicate') { head = 'Already logged' + (r.client_name ? ' for ' + r.client_name : '') + '. Photo not saved.'; color = 'var(--muted)'; }
+  else if (it.state === 'duplicate') {
+    head = '⚠ Duplicate: already scanned' + (r.client_name ? ' for ' + r.client_name : '') + (r.amount != null ? ' (' + _ppMoney(r.amount) + ')' : '');
+    color = '#b45309';
+    extra = '<div style="font-size:12px;color:var(--muted);margin-top:2px">Not recorded again and not in the total. This photo was deleted.</div>'
+      + '<button class="ps-dismiss" onclick="_ppDismissScan(\'' + _ppEsc(it.id) + '\')" style="margin:8px 0 0;background:none;border:none;font:700 12px DM Sans,sans-serif;cursor:pointer;padding:4px 0;color:#dc2626">Remove</button>';
+  }
   else if (it.state === 'pick') {
     head = 'Which clean is this for?'; color = '#2A2840';
     var c = r.candidates || [];
@@ -73435,7 +73456,7 @@ function _p3dPage(dir) {
   </div>
   <div id="ps-total" onclick="_ppBatchSheet()" style="display:none;margin:6px 16px 4px;padding:12px 14px;border-radius:12px;background:var(--surface);border:1px solid var(--border);cursor:pointer;flex:0 0 auto">
     <div style="display:flex;justify-content:space-between;align-items:baseline;gap:8px">
-      <div style="font-size:13px;color:var(--muted)">This batch: <span id="ps-total-count">0 checks</span></div>
+      <div style="font-size:13px;color:var(--muted)">Today's scans: <span id="ps-total-count">0 checks</span></div>
       <div id="ps-total-sum" style="font-size:20px;font-weight:800;color:var(--text)">$0.00</div>
     </div>
   </div>
