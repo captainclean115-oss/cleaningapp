@@ -81,7 +81,7 @@ if (!/teams\.forEach\(team => \{[\s\S]*?try \{/.test(feSource)) {
 const uaStartMarker = '// Floaters / unassigned / archived -- wrapped the same way as the';
 const uaStartIdx = src.indexOf(uaStartMarker);
 if (uaStartIdx === -1) { console.error('FAIL: could not find the unassigned/archived try block'); process.exit(1); }
-const uaEndMarker = "  document.getElementById('team-mgr-content').innerHTML = html;";
+const uaEndMarker = "  // Only the newest render paints (a newer one is on its way otherwise).";
 const uaEndIdx = src.indexOf(uaEndMarker, uaStartIdx);
 if (uaEndIdx === -1) { console.error('FAIL: could not find end boundary after the unassigned/archived block'); process.exit(1); }
 const uaSource = src.slice(uaStartIdx, uaEndIdx);
