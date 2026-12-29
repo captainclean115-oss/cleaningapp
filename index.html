@@ -12312,15 +12312,29 @@ window.PentaAssignments = (function() {
     // cache (another device already replaced the row) made the insert
     // below collide with the real active row and the move roll back.
     var del = await sb.from('daily_assignments').update({ deleted_at: new Date().toISOString(), deleted_by: actorId })
-      .eq('business_id', bid).eq('date', dateStr).eq('employee_id', dbEmpId).is('deleted_at', null);
+      .eq('business_id', bid).eq('date', dateStr).eq('employee_id', dbEmpId).is('deleted_at', null).select('id');
     if (del.error) throw del.error;
-    _cache = _cache.filter(function(r){ return !(r.date === dateStr && r.employee_id === dbEmpId); });
+    var _removedIds = (del.data || []).map(function (r) { return r.id; });
 
-    var ins = await sb.from('daily_assignments').insert({
-      business_id: bid, date: dateStr, team: team, employee_id: dbEmpId,
-      status_type: statusType, notes: notes, created_by: actorId
-    }).select().maybeSingle();
-    if (ins.error) throw ins.error;
+    var ins = null;
+    for (var _try = 0; _try < 3; _try++) {
+      if (_try) await new Promise(function (res) { setTimeout(res, 700 * _try); });
+      ins = await sb.from('daily_assignments').insert({
+        business_id: bid, date: dateStr, team: team, employee_id: dbEmpId,
+        status_type: statusType, notes: notes, created_by: actorId
+      }).select().maybeSingle();
+      if (!ins.error) break;
+    }
+    if (ins.error) {
+      if (_removedIds.length) {
+        try {
+          await sb.from('daily_assignments').update({ deleted_at: null, deleted_by: null })
+            .eq('business_id', bid).in('id', _removedIds);
+        } catch (eUndo) { console.error('[PentaAssignments.assign] could not put the old team back', eUndo); }
+      }
+      throw ins.error;
+    }
+    _cache = _cache.filter(function(r){ return !(r.date === dateStr && r.employee_id === dbEmpId); });
     if (ins.data) _cache.push(ins.data);
     _rebuildIndex();
     _notify();
