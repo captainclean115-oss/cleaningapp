@@ -60,6 +60,7 @@ function buildSandbox(opts) {
 
   const sandbox = {
     console,
+    setTimeout,
     escapeHtml,
     document: { getElementById: function (id) { return els[id] || null; } },
     window: {
