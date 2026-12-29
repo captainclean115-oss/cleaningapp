@@ -47,7 +47,7 @@ function slice(startStr, endStr) {
 
   // ---- 2. schedule opens on today ----
   ok('strip only keeps a scroll position that was really set', html.includes("_prevStripEl.offsetParent !== null && _prevStripEl.scrollLeft > 0) ? _prevStripEl.scrollLeft : null;"));
-  ok('strip still centers on the selected day otherwise', html.includes("var active = strip.querySelector('.week-day.active');"));
+  ok('strip still centers on the selected day otherwise', html.includes("if (strip) _calCenterStripOnActive(strip);") && html.includes("strip.querySelector('.week-day.active')"));
 
   // ---- 3/4. route cache ----
   const cacheSrc = slice('var _osrmMem = null;', '\nfunction _renderScheduleMapCore');
