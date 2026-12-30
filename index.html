@@ -5502,9 +5502,9 @@ body:has(#pentaPreviewChip) #staff-panel { padding-top: calc(48px + env(safe-are
       </select>
     </div>
     <div style="margin-bottom:14px">
-      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Termination date *</div>
+      <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Last day worked *</div>
       <input type="date" id="term-modal-date" style="width:100%;background:var(--input-bg);border:1px solid var(--input-border);border-radius:9px;color:var(--text);font-family:'DM Sans',sans-serif;font-size:15px;padding:11px 14px;outline:none">
-      <div style="font-size:11px;color:var(--muted);margin-top:5px">This is the date she stops appearing in schedules, hours, and team views -- not her last worked day. Example: pick Oct 15 and she's still shown normally through Oct 14, excluded starting Oct 15.</div>
+      <div style="font-size:11px;color:var(--muted);margin-top:5px">Her last day on the schedule. She still shows (and can be moved or marked off) through this day, and drops off starting the next day. Example: pick Oct 14 and she's gone from Oct 15.</div>
     </div>
     <div style="margin-bottom:14px">
       <div style="font-size:12px;color:var(--muted);margin-bottom:6px">Notes <span id="term-modal-notes-required" style="display:none;color:var(--red)">(required for "Other")</span></div>
@@ -35792,7 +35792,7 @@ function quickAssign(empId, team, dateStr) {
   // paths too -- refuse rather than silently creating a field-team
   // assignment for someone with no team by design. No silent early-
   // return: always console.warn first.
-  var _qaEmp = getUnifiedRoster().find(function(e) { return e.id === empId; });
+  var _qaEmp = getUnifiedRoster(dateStr).find(function(e) { return e.id === empId; });
   if (_qaEmp && _qaEmp.work_type === 'admin') {
     console.warn('[quickAssign] refusing to assign a field team to an Admin/Office employee', empId, team);
     alert(_qaEmp.name + ' is Admin/Office and has no field team. Change their Work Type (Staff edit) first if this is wrong.');
@@ -35809,7 +35809,7 @@ function quickAssign(empId, team, dateStr) {
   var _existingOff = getEmployeeDayOffInfo(empId, dateStr);
   if (_existingOff) {
     var _offLbl = (_existingOff.status_type && DAY_OFF_CATEGORY_LABELS[_existingOff.status_type]) || 'Day Off';
-    var _emp = getUnifiedRoster().find(function(e) { return e.id === empId; });
+    var _emp = getUnifiedRoster(dateStr).find(function(e) { return e.id === empId; });
     if (!confirm((_emp ? _emp.name : 'This employee') + ' is marked "' + _offLbl + '" for this day. Assigning ' + team + ' will remove that status. Continue?')) {
       return;
     }
@@ -36234,7 +36234,13 @@ async function confirmTerminateEmployee() {
   var errEl = document.getElementById('term-modal-error');
   errEl.style.display = 'none';
   var reason = document.getElementById('term-modal-reason').value;
-  var date = document.getElementById('term-modal-date').value;
+  var lastDay = document.getElementById('term-modal-date').value;
+  // Stored terminated_at = first day she's gone = the day after her last day.
+  var date = '';
+  if (/^\d{4}-\d{2}-\d{2}$/.test(lastDay || '')) {
+    var _ld = lastDay.split('-').map(Number), _nx = new Date(Date.UTC(_ld[0], _ld[1] - 1, _ld[2] + 1));
+    date = _nx.toISOString().slice(0, 10);
+  }
   var notes = document.getElementById('term-modal-notes').value.trim();
   var eligibleForRehire = document.getElementById('term-modal-rehire').checked;
 
@@ -36247,8 +36253,8 @@ async function confirmTerminateEmployee() {
   try {
     var _tp = _bizTodayParts(_pentaBusinessTimezone());
     var _todayKey = _tp.y + '-' + String(_tp.m).padStart(2, '0') + '-' + String(_tp.d).padStart(2, '0');
-    if (date && date < _todayKey) {
-      var _pastMsg = 'Setting a past termination date (' + date + ').\n\nHours and assignments on or before ' + date + ' stay. She will no longer appear on days after ' + date + '.';
+    if (lastDay && lastDay < _todayKey) {
+      var _pastMsg = 'Last day worked: ' + lastDay + ' (in the past).\n\nHours and assignments through ' + lastDay + ' stay. She will no longer appear on days after ' + lastDay + ', and her schedule after that day is removed.';
       if (!confirm(_pastMsg)) return;
     }
   } catch (e) { console.warn('[confirmTerminateEmployee] past-date confirm check failed (non-fatal)', e); }
@@ -36484,7 +36490,7 @@ async function rehireEmployeeWithConfirm(idx, source) {
 }
 
 function editEmployeeAssignment(employeeId, dateStr) {
-  const emp = getUnifiedRoster().find(e => e.id === employeeId);
+  const emp = getUnifiedRoster(dateStr).find(e => e.id === employeeId);
   if (!emp) return;
   const currentTeam = getEmployeeTeam(employeeId, dateStr);
   const currentDayOff = getEmployeeDayOffInfo(employeeId, dateStr);
@@ -36575,7 +36581,7 @@ function editEmployeeAssignment(employeeId, dateStr) {
 // buttons already use, just with the notes value (if any) captured
 // first.
 function _showDayOffCategoryPicker(employeeId, dateStr, overlay, sheet, currentDayOff) {
-  const emp = getUnifiedRoster().find(e => e.id === employeeId);
+  const emp = getUnifiedRoster(dateStr).find(e => e.id === employeeId);
   const dateLabel = new Date(dateStr + 'T00:00:00').toLocaleDateString('en-US',{weekday:'long',month:'short',day:'numeric'});
 
   const newBody = document.createElement('div');
@@ -36820,7 +36826,7 @@ function saveRosterEmpEdit(empId, overlay) {
 // extra: optional { status_type, notes } for structured "Day off"
 // categories (migration 086) -- only meaningful when team === 'OFF'.
 function confirmTeamAssign(employeeId, dateStr, team, overlay, extra) {
-  const emp = getUnifiedRoster().find(e => e.id === employeeId);
+  const emp = getUnifiedRoster(dateStr).find(e => e.id === employeeId);
   if (!emp) {
     // PR #140 — this used to be a bare silent `return`: no console
     // trace, no toast, and (before the fix below) the modal stayed open
@@ -56845,7 +56851,7 @@ function renderStaffView() {
     ${emp.status === 'terminated' ? `
     <div style="background:rgba(248,113,113,0.08);border:1px solid rgba(248,113,113,0.25);border-radius:12px;padding:14px;margin-bottom:12px">
       <div style="font-size:11px;font-weight:700;text-transform:uppercase;letter-spacing:.06em;color:var(--red);margin-bottom:8px">Termination Details</div>
-      ${row('Termination date', _pentaFormatDateOnly(emp.terminated_at))}
+      ${row('Last day worked', (function (t) { if (!/^\d{4}-\d{2}-\d{2}/.test(t || '')) return _pentaFormatDateOnly(t); var p = t.slice(0, 10).split('-').map(Number); return _pentaFormatDateOnly(new Date(Date.UTC(p[0], p[1] - 1, p[2] - 1)).toISOString().slice(0, 10)); })(emp.terminated_at))}
       ${row('Reason', _terminationReasonLabel(emp.termination_reason))}
       ${emp.termination_notes ? `<div style="padding:8px 0;border-bottom:1px solid var(--border)"><div style="font-size:13px;color:var(--muted);margin-bottom:4px">Notes</div><div style="font-size:13px;color:var(--text);line-height:1.5">${escapeHtml(emp.termination_notes)}</div></div>` : ''}
       <div style="display:flex;justify-content:space-between;padding:8px 0;border-bottom:1px solid var(--border)"><span style="font-size:13px;color:var(--muted)">Terminated by</span><span id="staff-view-terminated-by" style="font-size:13px;font-weight:500">${emp.terminated_by ? 'Loading…' : '—'}</span></div>

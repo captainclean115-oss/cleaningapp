@@ -106,7 +106,7 @@ const terminatedEmp = {
 const html = buildViewSandbox(terminatedEmp);
 
 check('Termination Details section appears for a terminated employee', html.includes('Termination Details'), true);
-check('the formatted termination date is shown', html.includes('Aug 25, 2026'), true);
+check('the last day worked (the day before terminated_at) is shown', html.includes('Aug 24, 2026') && html.includes('Last day worked'), true);
 check('the human-readable reason label is shown, not the raw enum value', html.includes('Termination — performance'), true);
 check('the raw enum value is NOT shown unlabeled', html.includes('>termination_performance<'), false);
 check('termination notes are shown', html.includes('does not follow rules'), true);
