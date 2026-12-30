@@ -35297,6 +35297,7 @@ function _teamHoursRenderGpsTimeline(detail, team, dateStr) {
 
   var tz = _pentaBusinessTimezone();
   var gps = detail.gps;
+  var _win = _teamHoursEnteredWindow(dateStr);
   summaryEl.innerHTML = gps.available
     ? 'GPS says: <b>' + _bizHM(gps.start, tz) + '</b>–<b>' + _bizHM(gps.end, tz) + '</b> &middot; Lunch ' + (gps.lunchMin || 0) + 'm &middot; ' + gps.hours.toFixed(1) + 'h total'
     : '<span style="color:var(--amber)">' + _adminEsc(gps.reason || 'GPS hours unavailable for this day') + '</span>';
@@ -35310,7 +35311,8 @@ function _teamHoursRenderGpsTimeline(detail, team, dateStr) {
         return _renderGPSStopRow(s, si > 0, {
           tz: tz, team: team, teamJobs: todayTeamJobs,
           isLastOverall: s === stopList[stopList.length - 1],
-          afterToggleFn: '_teamHoursAfterLunchToggle'
+          afterToggleFn: '_teamHoursAfterLunchToggle',
+          workStart: _win ? _win.start : null, workEnd: _win ? _win.end : null
         });
       }).join('')
     : '<div style="color:var(--muted);font-size:12px;text-align:center;padding:10px 0">No stops in range for this day.</div>';
@@ -35326,6 +35328,44 @@ function _teamHoursRenderGpsTimeline(detail, team, dateStr) {
 // enough to reflect the change -- re-render the timeline, and only
 // overwrite the Start/End/Lunch fields if Tom hasn't typed into them
 // himself (userEdited dataset flag, set by each field's oninput).
+// The Start/End typed in the Hours box, as real instants for dateStr.
+function _teamHoursEnteredWindow(dateStr) {
+  var sEl = document.getElementById('team-hours-start'), eEl = document.getElementById('team-hours-end');
+  var s = sEl && sEl.value, e = eEl && eEl.value;
+  if (typeof _bizWallClockToUtc !== 'function' || typeof _pentaBusinessTimezone !== 'function') return null;
+  if (!dateStr || !/^\d{1,2}:\d{2}/.test(s || '') || !/^\d{1,2}:\d{2}/.test(e || '')) return null;
+  var p = dateStr.split('-').map(Number), a = s.split(':').map(Number), b = e.split(':').map(Number);
+  var tz = _pentaBusinessTimezone();
+  var w = { start: _bizWallClockToUtc(p[0], p[1], p[2], a[0], a[1], 0, tz), end: _bizWallClockToUtc(p[0], p[1], p[2], b[0], b[1], 0, tz) };
+  return w.end > w.start ? w : null;
+}
+// Lunch from GPS, counting only stops between the entered Start and End.
+function _teamHoursLunchInWindow(detail, team, dateStr) {
+  var w = _teamHoursEnteredWindow(dateStr);
+  if (!w || !detail || !detail.trips || !detail.trips.length) return null;
+  var tj = (typeof jobs !== 'undefined' && Array.isArray(jobs))
+    ? jobs.filter(function (jj) { return jj.date === dateStr && jj.team === team && !jj.cancelled; }) : [];
+  var l = _detectDayLunch(detail.trips, team, tj, dateStr, w.start, new Date(w.end.getTime() - 1));  // arriving at End = done for the day
+  return (l && l.duration != null) ? l.duration : 0;
+}
+// Start or End changed: redo lunch for the new window and redraw the stops,
+// unless Tom typed his own lunch.
+function _teamHoursTimesChanged() {
+  var overlay = document.getElementById('team-hours-overlay');
+  if (!overlay || overlay.style.display === 'none') return;
+  var team = overlay.dataset.team, dateStr = overlay.dataset.date, detail = overlay._gpsDetail;
+  if (!detail || !detail.trips) return;
+  try { _teamHoursRenderGpsTimeline(detail, team, dateStr); } catch (e) {}
+  if (overlay.dataset.lunchEdited === 'true') return;
+  var m = _teamHoursLunchInWindow(detail, team, dateStr);
+  var lunchEl = document.getElementById('team-hours-lunch');
+  if (m != null && lunchEl && String(m) !== lunchEl.value) {
+    var was = lunchEl.value;
+    lunchEl.value = String(m);
+    var note = document.getElementById('team-hours-gps-summary');
+    if (note) note.innerHTML += '<div style="color:var(--amber);margin-top:4px">Lunch counted only between Start and End: ' + m + 'm' + (was !== '' ? ' (was ' + _adminEsc(was) + 'm)' : '') + '. Tap Apply to save.</div>';
+  }
+}
 async function _teamHoursAfterLunchToggle(team, dateStr) {
   var overlay = document.getElementById('team-hours-overlay');
   if (!overlay || overlay.style.display === 'none') return; // modal isn't open -- nothing to refresh
@@ -35338,7 +35378,9 @@ async function _teamHoursAfterLunchToggle(team, dateStr) {
     _teamHoursRenderGpsTimeline(detail, team, dateStr);
     if (detail.gps.available) {
       var lunchEl = document.getElementById('team-hours-lunch');
-      if (lunchEl) lunchEl.value = String(detail.gps.lunchMin || 0);
+      var _wl = _teamHoursLunchInWindow(detail, team, dateStr);
+      if (lunchEl) lunchEl.value = String(_wl != null ? _wl : (detail.gps.lunchMin || 0));
+      overlay.dataset.lunchEdited = 'false';
     }
     if (overlay.dataset.userEdited !== 'true' && detail.gps.available) {
       var tz = _pentaBusinessTimezone();
@@ -35401,6 +35443,7 @@ async function openTeamHoursModal(team, dateStr) {
   overlay.dataset.team = team;
   overlay.dataset.date = dateStr;
   overlay.dataset.userEdited = 'false'; // reset for this team/date -- new context, nothing typed yet
+  overlay.dataset.lunchEdited = 'false';
   overlay._gpsDetail = null;
 
   var dayLabel = new Date(dateStr + 'T00:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
@@ -35498,6 +35541,7 @@ async function openTeamHoursModal(team, dateStr) {
       document.getElementById('team-hours-end').value = _bizHM(detail.gps.end, tz);
       document.getElementById('team-hours-lunch').value = String(detail.gps.lunchMin || 0);
     }
+    if (overlay._hoursPrefillKind !== 'mixed') _teamHoursTimesChanged();
   } catch (e) {
     console.warn('[TeamHours] GPS fetch failed (fields left blank, timeline shows a short error -- Apply is unaffected)', e);
     if (timelineEl) timelineEl.innerHTML = '<div style="color:var(--red);font-size:12px;text-align:center;padding:10px 0">Could not load GPS activity: ' + _adminEsc((e && e.message) || String(e)) + '</div>';
@@ -47970,7 +48014,8 @@ function _renderGPSStopRow(s, includeDriveInfo, ctx) {
   // own ISO arrival timestamp) that _detectDayLunch checks, so the
   // Activity flag and the weekly-card total can't disagree about which
   // stops are excluded.
-  const naturallyLunch = !s.isDepot && !_match && dur !== null && dur > 0 && dur < 60;
+  const _outsideHours = !!(s.inTime && ((ctx.workEnd && s.inTime >= ctx.workEnd) || (ctx.workStart && s.inTime < ctx.workStart)));
+  const naturallyLunch = !_outsideHours && !s.isDepot && !_match && dur !== null && dur > 0 && dur < 60;
   const _stopKey = s.inTime ? s.inTime.toISOString() : null;
   const _stopDateStr = s.inTime ? dateKey(s.inTime) : null;
   const _lunchOv = (naturallyLunch && _stopKey && _stopDateStr && window.PentaLunchFlags)
@@ -47983,7 +48028,7 @@ function _renderGPSStopRow(s, includeDriveInfo, ctx) {
   // any other line. Give it the same visibility as UNSCHEDULED -- e.g.
   // team B3's 111 Star St stop, a confirmed real Geotab stop with no
   // client on file anywhere.
-  const isUnknownLocation = !s.isDepot && !_match && !naturallyLunch;
+  const isUnknownLocation = !_outsideHours && !s.isDepot && !_match && !naturallyLunch;
   const _escAddr = (s.addr || '').replace(/\\/g,'\\\\').replace(/'/g,"\\'");
   const _afterToggleArg = ctx.afterToggleFn ? `,'${ctx.afterToggleFn}'` : '';
   // Team Day Report (read-only): ctx.readOnly suppresses this write-
@@ -48003,6 +48048,7 @@ function _renderGPSStopRow(s, includeDriveInfo, ctx) {
     <span class="tvc-stop-dot" style="background:${maybeLunch ? 'var(--amber)' : dotColor};margin-top:4px"></span>
     <div style="flex:1;min-width:0">
       ${maybeLunch || (naturallyLunch && _isExcluded) ? `<div style="display:flex;align-items:center;font-size:11px;font-weight:700;color:${maybeLunch ? 'var(--amber)' : 'var(--muted)'};margin-bottom:1px">${maybeLunch ? '🍔❓ Possible lunch / break' : '✕ Marked not-lunch'}${_lunchToggleBtn}</div>` : ''}
+      ${_outsideHours ? `<div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:1px">🌙 ${ctx.workEnd && s.inTime >= ctx.workEnd ? 'After' : 'Before'} work hours — not counted</div>` : ''}
       ${isUnknownLocation ? `<div style="font-size:11px;font-weight:700;color:var(--muted);margin-bottom:1px">📍 Unrecognized stop — no client on file here</div>` : ''}
       ${clientName && !maybeLunch ? (_match && _match.id
         ? `<div style="font-size:12px;font-weight:600;margin-bottom:1px"><button onclick="event.stopPropagation();openGPSClientCard('${_match.id}')" style="background:none;border:none;padding:6px 0;margin:-6px 0;font:inherit;font-weight:600;color:var(--accent);cursor:pointer;text-decoration:underline;text-underline-offset:2px">${clientName}</button>${isUnscheduled ? ' <span title="No job scheduled for this client today" style="font-size:9px;font-weight:700;color:#0a0a0a;background:var(--amber);border-radius:4px;padding:1px 5px;vertical-align:middle;letter-spacing:.02em">UNSCHEDULED</span>' : ''}</div>`
@@ -71583,14 +71629,14 @@ function _p3dPage(dir) {
       <div id="team-hours-source-note" style="font-size:12px;margin-bottom:10px"></div>
       <div style="display:flex;gap:10px;margin-bottom:12px">
         <label style="flex:1;font-size:12px;color:var(--muted)">Start time
-          <input type="time" id="team-hours-start" oninput="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onchange="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onfocus="document.getElementById('team-hours-overlay').dataset.userEdited='true'" style="width:100%;margin-top:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;padding:10px;border-radius:10px;min-height:44px">
+          <input type="time" id="team-hours-start" oninput="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onchange="document.getElementById('team-hours-overlay').dataset.userEdited='true';_teamHoursTimesChanged()" onfocus="document.getElementById('team-hours-overlay').dataset.userEdited='true'" style="width:100%;margin-top:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;padding:10px;border-radius:10px;min-height:44px">
         </label>
         <label style="flex:1;font-size:12px;color:var(--muted)">End time
-          <input type="time" id="team-hours-end" oninput="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onchange="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onfocus="document.getElementById('team-hours-overlay').dataset.userEdited='true'" style="width:100%;margin-top:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;padding:10px;border-radius:10px;min-height:44px">
+          <input type="time" id="team-hours-end" oninput="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onchange="document.getElementById('team-hours-overlay').dataset.userEdited='true';_teamHoursTimesChanged()" onfocus="document.getElementById('team-hours-overlay').dataset.userEdited='true'" style="width:100%;margin-top:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;padding:10px;border-radius:10px;min-height:44px">
         </label>
       </div>
       <label style="display:block;font-size:12px;color:var(--muted);margin-bottom:14px">Lunch minutes
-        <input type="number" id="team-hours-lunch" min="0" step="5" oninput="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onchange="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onfocus="document.getElementById('team-hours-overlay').dataset.userEdited='true'" style="width:100%;margin-top:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;padding:10px;border-radius:10px;min-height:44px">
+        <input type="number" id="team-hours-lunch" min="0" step="5" oninput="document.getElementById('team-hours-overlay').dataset.userEdited='true';document.getElementById('team-hours-overlay').dataset.lunchEdited='true'" onchange="document.getElementById('team-hours-overlay').dataset.userEdited='true'" onfocus="document.getElementById('team-hours-overlay').dataset.userEdited='true'" style="width:100%;margin-top:4px;background:var(--surface2);border:1px solid var(--border);color:var(--text);font-family:'DM Sans',sans-serif;font-size:16px;padding:10px;border-radius:10px;min-height:44px">
       </label>
 
       <div id="team-hours-error" style="display:none;background:rgba(239,68,68,0.1);border:1px solid rgba(239,68,68,0.3);color:var(--red);font-size:13px;padding:10px 12px;border-radius:10px;margin-bottom:12px"></div>
