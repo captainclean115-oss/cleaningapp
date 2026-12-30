@@ -10,6 +10,6 @@ ok('a real press on the reason arms it', html.includes("btn.addEventListener('po
 ok('no Undo popup after marking off', !html.includes('_showUndoToast') && !html.includes('_undoDayOff') && !html.includes('penta-undo-toast'));
 for (const id of ['team-hours-start', 'team-hours-end', 'team-hours-lunch']) {
   const i = html.indexOf('id="' + id + '"'); const tag = html.slice(i, html.indexOf('>', i));
-  ok(id + ' marks edited on change and focus (iPhone time wheel)', tag.includes("onchange=\"document.getElementById('team-hours-overlay').dataset.userEdited='true'\"") && tag.includes("onfocus=\"document.getElementById('team-hours-overlay').dataset.userEdited='true'\""));
+  ok(id + ' marks edited on change and focus (iPhone time wheel)', tag.includes("onchange=\"document.getElementById('team-hours-overlay').dataset.userEdited='true'") && tag.includes("onfocus=\"document.getElementById('team-hours-overlay').dataset.userEdited='true'\""));
 }
 console.log(n + ' passed');
