@@ -246,6 +246,23 @@ const PNG = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAIAAAACCAYAAABytg0kAAAAFklEQVR
   await page.evaluate(() => { window.confirm = () => true; });
   await page.click('#pp-batch-clear');
   ok('pp06: Start over clears the total only', await page.evaluate(() => document.getElementById('ps-total').style.display === 'none' && _ppBatchLoad().length === 0 && !window.__calls.some((c) => c[0] === 'remove')));
+  // Tell Claire who paid: unmatched scan -> Choose client & clean -> read against that clean
+  await page.evaluate(() => { _ppScans = []; window.__calls.length = 0;
+    var n = 0; window.__readAnswer = function(b){ n++; return b.job_id ? { status: 'matched', amount: 200, payment_id: 'tc1', client_name: 'Robin Example', date_label: 'Thu, Dec 3', seen: { amount: 200, kind: 'check' } } : { status: 'pick', candidates: [], seen: { amount: 200, kind: 'check' } }; }; });
+  await page.setInputFiles('#ps-scan-input', { name: 'tc.png', mimeType: 'image/png', buffer: PNG });
+  await page.waitForSelector('.ps-card[data-state="pick"] .ps-choose', { timeout: 8000 });
+  ok('a scan with no match has Choose client & clean', true);
+  await page.click('.ps-card[data-state="pick"] .ps-choose');
+  await page.fill('#pp-client-search', 'rob'); await page.dispatchEvent('#pp-client-search', 'input');
+  await page.click('#pp-client-results .pp-opt');
+  await page.waitForSelector('#pp-clean-list .pp-opt[data-job="job-dec03"]');
+  await page.click('#pp-clean-list .pp-opt[data-job="job-dec03"]');
+  await page.waitForSelector('.ps-card[data-state="matched"]', { timeout: 8000 });
+  ok('picking the client and clean reads it against that clean and records it', await page.evaluate(() => window.__calls.some((c) => c[0] === 'read' && c[1].job_id === 'job-dec03' && c[1].photo_path) && !window.__calls.some((c) => c[0] === 'move')));
+  ok('a recorded scan has Not right? Fix it', await page.evaluate(() => !!document.querySelector('.ps-card[data-state="matched"] .ps-fix')));
+  await page.click('.ps-card[data-state="matched"] .ps-fix');
+  ok('Fix it opens the fix menu for that payment', await page.evaluate(() => !!document.getElementById('pp-fix-menu') && /Robin Example/.test(document.body.textContent)));
+  await page.evaluate(() => _ppCloseSheet());
   await page.evaluate(() => closePayScanView());
 
   // ── Open Items > Payments ──
