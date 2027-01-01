@@ -61392,6 +61392,22 @@ function _ppDismissScan(itemId) {
   _ppRenderScans();
 }
 window._ppDismissScan = _ppDismissScan;
+// Tell Claire who paid: search the client, pick the clean(s), then the
+// photo is read again against exactly that clean.
+function _ppScanChooseClient(itemId) {
+  var item = _ppScans.find(function(x){ return x.id === itemId; }); if (!item || !item.path) return;
+  var seen = (item.res && item.res.seen) || {};
+  _ppPayMeta['scan:' + itemId] = { amount: seen.amount != null ? seen.amount : null };
+  _ppPickOtherClient('scan:' + itemId);
+}
+function _ppScanFix(itemId) {
+  var item = _ppScans.find(function(x){ return x.id === itemId; }); if (!item || !item.res || !item.res.payment_id) return;
+  var r = item.res;
+  _ppPayMeta[r.payment_id] = Object.assign(_ppPayMeta[r.payment_id] || {}, { amount: r.amount, expected: r.price, jobId: r.job_id || null, clientId: r.client_id, clientName: r.client_name, dateLabel: r.date_label, photo: item.path });
+  _ppFixMenu(r.payment_id);
+}
+window._ppScanChooseClient = _ppScanChooseClient;
+window._ppScanFix = _ppScanFix;
 function _ppRereadScan(itemId) {
   var item = _ppScans.find(function(x){ return x.id === itemId; }); if (!item || !item.path) return;
   _ppRunScan(item, null);
@@ -61399,7 +61415,8 @@ function _ppRereadScan(itemId) {
 function _ppScanButtons(it) {
   var b = 'margin:8px 14px 0 0;background:none;border:none;font:700 12px DM Sans,sans-serif;cursor:pointer;padding:4px 0;';
   var id = _ppEsc(it.id);
-  return '<div>' + (it.path ? '<button class="ps-reread" onclick="_ppRereadScan(\'' + id + '\')" style="' + b + 'color:#15803d">Read again</button>' : '')
+  return '<div>' + (it.path ? '<button class="ps-choose" onclick="_ppScanChooseClient(\'' + id + '\')" style="' + b + 'color:#2A2840">Choose client &amp; clean</button>' : '')
+    + (it.path ? '<button class="ps-reread" onclick="_ppRereadScan(\'' + id + '\')" style="' + b + 'color:#15803d">Read again</button>' : '')
     + '<button class="ps-skip" onclick="_ppSkipScan(\'' + id + '\')" style="' + b + 'color:var(--muted)">' + (it.path ? 'Delete photo' : 'Skip') + '</button></div>';
 }
 function _ppScanCardHtml(it) {
@@ -61408,7 +61425,10 @@ function _ppScanCardHtml(it) {
   var what = (seen.amount != null ? _ppMoney(seen.amount) + ' ' : '') + (seen.kind === 'cash' ? 'cash' : 'check')
     + (seen.check_number ? ' #' + seen.check_number : '') + (seen.payer_name ? ' from ' + seen.payer_name : '');
   if (it.state === 'reading') head = '⏳ Claire is reading…';
-  else if (it.state === 'matched') { head = '✓ Recorded ' + _ppMoney(r.amount) + ' · ' + (r.client_name || '') + ' · ' + (r.date_label || ''); color = '#15803d'; }
+  else if (it.state === 'matched') {
+    head = '✓ Recorded ' + _ppMoney(r.amount) + ' · ' + (r.client_name || '') + ' · ' + (r.date_label || ''); color = '#15803d';
+    if (r.payment_id) extra = '<button class="ps-fix" onclick="_ppScanFix(\'' + _ppEsc(it.id) + '\')" style="margin:8px 0 0;background:none;border:none;font:700 12px DM Sans,sans-serif;cursor:pointer;padding:4px 0;color:var(--accent)">Not right? Fix it</button>';
+  }
   else if (it.state === 'needs_review') {
     head = '⚠ Saved for checking · ' + (r.client_name || '') + ' · ' + (r.date_label || ''); color = '#b45309';
     extra = (r.reasons || []).map(function(x){ return '<div style="font-size:12px;color:var(--muted);margin-top:3px">• ' + _ppEsc(x) + '</div>'; }).join('')
@@ -61613,6 +61633,12 @@ function _ppClientSearch(id) {
   }).join('') : '<div style="color:#6b6b76;font-size:13px;padding:6px 0">No client by that name.</div>';
 }
 async function _ppMoveTo(id, jobId) {
+  if (String(id).indexOf('scan:') === 0) {  // a scan not recorded yet: read it against the picked clean(s)
+    var _it = _ppScans.find(function(x){ return x.id === String(id).slice(5); });
+    _ppCloseSheet();
+    if (_it) _ppRunScan(_it, null, [].concat(jobId).join(','));
+    return;
+  }
   _ppSheet('<div style="font-size:15px;font-weight:700">Checking it against that clean…</div>');
   var res;
   try { res = await window.PentaPayments.moveTo(id, jobId); }
